@@ -222,8 +222,8 @@ class SessionTests(unittest.TestCase):
         old_cookie = self.client.cookies.get("stemlab_refresh")
         self.assertEqual(self.client.post("/api/auth/refresh").status_code, 200)
         response = TestClient(app).post("/api/auth/refresh", headers={"Cookie": f"stemlab_refresh={old_cookie}"})
-        self.assertEqual(response.json()["detail"], "Phiên đăng nhập đã được làm mới.")
-        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["detail"], "Phiên đăng nhập vừa được làm mới.")
+        self.assertEqual(response.status_code, 409)
         self.assertNotIn("set-cookie", response.headers)
 
     def test_unknown_refresh_token_clears_cookie(self) -> None:

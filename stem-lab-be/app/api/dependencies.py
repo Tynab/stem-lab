@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -26,10 +26,17 @@ def get_current_user(
     if credentials is None:
         raise unauthorized
     try:
-        user_id = decode_access_token(credentials.credentials, settings)
+        user_id, token_version = decode_access_token(credentials.credentials, settings)
     except jwt.InvalidTokenError as exc:
         raise unauthorized from exc
     user = db.get(User, user_id)
-    if user is None or not user.is_active:
+    # A changed version means the user logged out or a stolen refresh token was detected.
+    if user is None or not user.is_active or user.token_version != token_version:
         raise unauthorized
     return user
+
+
+def client_ip(request: Request) -> str:
+    # Behind a reverse proxy, uvicorn --proxy-headers fills request.client from
+    # X-Forwarded-For when the proxy is listed in FORWARDED_ALLOW_IPS.
+    return request.client.host if request.client else "unknown"
