@@ -21,6 +21,10 @@ def verify_password(password: str, hashed: str) -> bool:
     return password_hash.verify(password, hashed)
 
 
+# Verified against when the email is unknown, so login takes the same time either way.
+DUMMY_PASSWORD_HASH = password_hash.hash(secrets.token_urlsafe(16))
+
+
 def create_access_token(user_id: str, settings: Settings) -> tuple[str, int]:
     seconds = settings.access_token_minutes * 60
     now = datetime.now(UTC)
@@ -29,7 +33,12 @@ def create_access_token(user_id: str, settings: Settings) -> tuple[str, int]:
 
 
 def decode_access_token(token: str, settings: Settings) -> str:
-    payload = jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])
+    payload = jwt.decode(
+        token,
+        settings.secret_key,
+        algorithms=[ALGORITHM],
+        options={"require": ["exp", "iat", "sub"]},
+    )
     if payload.get("type") != "access" or not payload.get("sub"):
         raise jwt.InvalidTokenError("Invalid token type.")
     return str(payload["sub"])

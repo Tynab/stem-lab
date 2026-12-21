@@ -3,12 +3,15 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
-from sqlalchemy import select
+from fastapi.responses import JSONResponse
+from sqlalchemy import delete, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_current_user
 from app.core.config import Settings, get_settings
 from app.core.security import (
+    DUMMY_PASSWORD_HASH,
     create_access_token,
     create_refresh_token,
     hash_password,
@@ -21,11 +24,37 @@ from app.schemas.auth import AuthRead, LoginRequest, MessageRead, RegisterReques
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 REFRESH_COOKIE = "stemlab_refresh"
+REFRESH_COOKIE_PATH = "/api/auth"
+
+
+def _as_utc(value: datetime) -> datetime:
+    # SQLite returns naive datetimes even for timezone-aware columns.
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def _clear_refresh_cookie(response: Response, settings: Settings) -> None:
+    response.delete_cookie(
+        REFRESH_COOKIE,
+        path=REFRESH_COOKIE_PATH,
+        secure=settings.cookie_secure,
+        httponly=True,
+        samesite=settings.cookie_samesite,
+    )
 
 
 def _issue_session(user: User, response: Response, db: Session, settings: Settings) -> AuthRead:
+    now = datetime.now(UTC)
+    # Drop this user's dead refresh tokens so the table does not grow forever.
+    # Rotated tokens are kept for a day to tell a stale tab apart from an unknown token.
+    db.execute(
+        delete(RefreshToken).where(
+            RefreshToken.user_id == user.id,
+            or_(RefreshToken.expires_at < now, RefreshToken.revoked_at < now - timedelta(days=1)),
+        ),
+        execution_options={"synchronize_session": False},
+    )
     raw_refresh = create_refresh_token()
-    expires_at = datetime.now(UTC) + timedelta(days=settings.refresh_token_days)
+    expires_at = now + timedelta(days=settings.refresh_token_days)
     db.add(RefreshToken(user_id=user.id, token_hash=token_digest(raw_refresh), expires_at=expires_at))
     db.commit()
     response.set_cookie(
@@ -34,8 +63,8 @@ def _issue_session(user: User, response: Response, db: Session, settings: Settin
         max_age=settings.refresh_token_days * 86400,
         httponly=True,
         secure=settings.cookie_secure,
-        samesite="lax",
-        path="/api/auth",
+        samesite=settings.cookie_samesite,
+        path=REFRESH_COOKIE_PATH,
     )
     access_token, expires_in = create_access_token(user.id, settings)
     return AuthRead(access_token=access_token, expires_in=expires_in, user=UserRead.model_validate(user))
@@ -61,7 +90,12 @@ def register(
         grade=payload.grade if payload.role == "student" else None,
     )
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        # Two sign-ups with the same email at the same time.
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email này đã được sử dụng.") from exc
     db.refresh(user)
     return _issue_session(user, response, db, settings)
 
@@ -74,7 +108,8 @@ def login(
     settings: Settings = Depends(get_settings),
 ) -> AuthRead:
     user = db.scalar(select(User).where(User.email == payload.email.lower()))
-    if user is None or not verify_password(payload.password, user.password_hash) or not user.is_active:
+    password_ok = verify_password(payload.password, user.password_hash if user else DUMMY_PASSWORD_HASH)
+    if user is None or not password_ok or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Email hoặc mật khẩu không đúng.")
     return _issue_session(user, response, db, settings)
 
@@ -85,17 +120,21 @@ def refresh(
     refresh_cookie: str | None = Cookie(default=None, alias=REFRESH_COOKIE),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
-) -> AuthRead:
+) -> AuthRead | JSONResponse:
     if not refresh_cookie:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Không tìm thấy phiên đăng nhập.")
     stored = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_digest(refresh_cookie)))
     now = datetime.now(UTC)
-    stored_expiry = stored.expires_at if stored is not None else None
-    if stored_expiry is not None and stored_expiry.tzinfo is None:
-        stored_expiry = stored_expiry.replace(tzinfo=UTC)
-    if stored is None or stored.revoked_at is not None or stored_expiry is None or stored_expiry < now:
-        response.delete_cookie(REFRESH_COOKIE, path="/api/auth")
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Phiên đăng nhập đã hết hạn.")
+    if stored is not None and stored.revoked_at is not None:
+        # Already rotated, e.g. two tabs refreshing at once. Keep the cookie: the
+        # browser may already hold the newer token from the other request.
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Phiên đăng nhập đã được làm mới.")
+    if stored is None or _as_utc(stored.expires_at) < now:
+        # Headers set on the injected `response` are dropped when an HTTPException is
+        # raised, so build the 401 here to make the cookie deletion reach the browser.
+        expired = JSONResponse({"detail": "Phiên đăng nhập đã hết hạn."}, status_code=status.HTTP_401_UNAUTHORIZED)
+        _clear_refresh_cookie(expired, settings)
+        return expired
     user = db.get(User, stored.user_id)
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Tài khoản không khả dụng.")
@@ -109,13 +148,14 @@ def logout(
     response: Response,
     refresh_cookie: str | None = Cookie(default=None, alias=REFRESH_COOKIE),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> MessageRead:
     if refresh_cookie:
         stored = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_digest(refresh_cookie)))
         if stored is not None and stored.revoked_at is None:
             stored.revoked_at = datetime.now(UTC)
             db.commit()
-    response.delete_cookie(REFRESH_COOKIE, path="/api/auth")
+    _clear_refresh_cookie(response, settings)
     return MessageRead(message="Đã đăng xuất.")
 
 
