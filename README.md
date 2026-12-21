@@ -20,8 +20,12 @@ structured explanation, progressive hints, misconception feedback and a check of
 - **Checking:** curated problems have an answer key (numeric or balanced chemical equation). Both the
   AI's answer and the student's *final answer* are checked against it. Custom problems have no key, so
   they are only compared across samples.
-- **Progress:** mastery per skill counts the student's own checked answers; streaks and the daily limit
-  use `APP_TIMEZONE` (default `Asia/Ho_Chi_Minh`).
+- **Progress:** mastery per skill counts the student's own checked answers, only the first graded
+  attempt per problem; streaks and the daily limit use `APP_TIMEZONE` (default `Asia/Ho_Chi_Minh`).
+- **Limits:** each student has a daily budget of model calls (an analysis costs one call per sample) and
+  one analysis running at a time; each API process runs at most `MAX_CONCURRENT_ANALYSES` analyses;
+  login and sign-up are rate-limited per IP; custom problems that are not maths, physics or chemistry
+  are refused.
 
 ## Run everything with Docker
 
@@ -33,7 +37,7 @@ docker compose up --build
 - Web app: http://localhost:3001
 - API: http://localhost:8001/api (OpenAPI docs at http://localhost:8001/docs)
 
-The API container runs `alembic upgrade head` on start. `NEXT_PUBLIC_API_BASE_URL` is baked into the
+The API container runs `alembic upgrade head` and `python -m app.scripts.sync_problems` on start. `NEXT_PUBLIC_API_BASE_URL` is baked into the
 web bundle at build time, so rebuild the `web` image after changing it.
 
 If the PostgreSQL volume was created with an older password, sync it with:
@@ -90,14 +94,21 @@ API settings are environment variables (see `stem-lab-be/.env.example`). The imp
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | – , `gpt-6-luna` | Without a key `/api/health` reports `model_ready: false` and analyses return 503. |
 | `OPENAI_MAX_OUTPUT_TOKENS` | `1400` | Raise it if analyses fail with "trả lời chưa hết". |
 | `SELF_CONSISTENCY_SAMPLES` | `5` | Default sample count (3–9). |
-| `REASON_DAILY_LIMIT` | `50` | Analyses per student per local day; `0` turns it off. |
+| `REASON_DAILY_LIMIT` | `100` | Model calls per student per local day (guided = 1, self-consistency = one per sample); `0` turns it off. Failed analyses are not counted. |
+| `GLOBAL_DAILY_CALL_LIMIT` | `0` (off) | Model calls across all students per local day; protects the OpenAI bill. |
+| `MAX_CONCURRENT_ANALYSES` | `8` | Analyses one API process runs at once; more get 503 instead of queueing. |
+| `LOGIN_RATE_LIMIT` / `REGISTER_RATE_LIMIT` | `10` per 5 min / `5` per hour | Per client IP (and per email for login). In memory per API process; behind a proxy set `FORWARDED_ALLOW_IPS` so uvicorn sees the real client IP. |
+| `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | `10`, `10` | PostgreSQL connection pool per API process. |
 | `APP_TIMEZONE` | `Asia/Ho_Chi_Minh` | Day boundary for streaks and the daily limit. |
 | `BACKEND_CORS_ORIGINS` | `http://localhost:3001,…` | Comma-separated web origins. |
-| `COOKIE_SECURE`, `COOKIE_SAMESITE` | `false`, `lax` | Behind HTTPS use `COOKIE_SECURE=true`. If web and API are on different sites (not just subdomains), use `COOKIE_SAMESITE=none`, which needs `COOKIE_SECURE=true`. |
+| `COOKIE_SECURE`, `COOKIE_SAMESITE` | `false`, `lax` | Behind HTTPS use `COOKIE_SECURE=true` (the API logs a warning when it is off outside development). If web and API are on different sites (not just subdomains), use `COOKIE_SAMESITE=none`, which needs `COOKIE_SECURE=true`. |
 
 ## Database migrations
 
+If the database password contains `@ : / # %`, URL-encode it in `DATABASE_URL` (`p@ss` -> `p%40ss`).
+
 Migrations live in `stem-lab-be/alembic/versions`. Each revision lists its own operations, so model
 changes need a new revision (`alembic revision --autogenerate -m "…"`), checked with `alembic check`.
-The problem bank is seeded by the first migration from `app/services/problem_bank.py`; changing that
-file later does not update existing databases, so add a data migration for new or edited problems.
+The first migration seeds a frozen copy of the problem bank. `app/services/problem_bank.py` is the
+source of truth afterwards: `python -m app.scripts.sync_problems` adds new problems, updates changed ones
+and deactivates removed ones (the Docker image runs it on every start).
