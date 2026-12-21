@@ -1,41 +1,95 @@
 import type {
+  AttemptRead,
+  AuthRead,
+  DashboardRead,
   HealthRead,
   ProblemRead,
   ReasoningPayload,
   ReasoningResponse,
-  Subject,
-  AuthRead,
-  DashboardRead,
   RegisterPayload,
+  Subject,
 } from "@/types/api";
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8001/api";
+const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8001/api").replace(/\/+$/, "");
+
 let accessToken: string | null = null;
+let refreshInFlight: Promise<AuthRead> | null = null;
+let onSessionExpired: (() => void) | null = null;
+
+/** Raised for non-2xx responses; `status` lets callers tell 401/429/5xx apart. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
 
 export function setAccessToken(token: string | null) {
   accessToken = token;
 }
 
+/** Called once a protected request still gets 401 after trying to refresh the session. */
+export function setSessionExpiredHandler(handler: (() => void) | null) {
+  onSessionExpired = handler;
+}
+
+async function readError(response: Response): Promise<ApiError> {
+  const fallback = `Lỗi ${response.status}`;
+  let message = fallback;
+  try {
+    const body = (await response.json()) as { detail?: unknown };
+    if (typeof body.detail === "string") {
+      message = body.detail;
+    } else if (Array.isArray(body.detail) && body.detail.length) {
+      // FastAPI validation errors: [{ loc, msg, type }, ...]
+      message = body.detail
+        .map((item) => (item && typeof item === "object" && "msg" in item ? String(item.msg) : String(item)))
+        .join("; ");
+    }
+  } catch {
+    // Keep the HTTP status when the response is not JSON.
+  }
+  if (response.status >= 500 && message === fallback) {
+    message = "Máy chủ đang gặp sự cố. Vui lòng thử lại sau.";
+  }
+  return new ApiError(message, response.status);
+}
+
+async function send(path: string, init: RequestInit | undefined, authenticated: boolean): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  if (typeof init?.body === "string" && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (authenticated && accessToken) {
+    headers.set("Authorization", `Bearer ${accessToken}`);
+  }
+  try {
+    return await fetch(`${API_BASE_URL}${path}`, { ...init, headers, credentials: "include" });
+  } catch {
+    throw new ApiError("Không kết nối được máy chủ. Hãy kiểm tra mạng hoặc thử lại sau.", 0);
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit, authenticated = false): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...init,
-    credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-      ...(authenticated && accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
+  let response = await send(path, init, authenticated);
+
+  // Access tokens are short-lived (ACCESS_TOKEN_MINUTES); renew once and retry.
+  if (response.status === 401 && authenticated) {
+    try {
+      await refreshSession();
+    } catch {
+      setAccessToken(null);
+      onSessionExpired?.();
+      throw new ApiError("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.", 401);
+    }
+    response = await send(path, init, authenticated);
+  }
 
   if (!response.ok) {
-    let message = `${response.status} ${response.statusText}`;
-    try {
-      const body = (await response.json()) as { detail?: string };
-      message = body.detail ?? message;
-    } catch {
-      // Keep the HTTP status when the response is not JSON.
-    }
-    throw new Error(message);
+    throw await readError(response);
   }
   return response.json() as Promise<T>;
 }
@@ -50,10 +104,7 @@ export function getProblems(subject?: Subject): Promise<ProblemRead[]> {
 }
 
 export function reasonAboutProblem(payload: ReasoningPayload): Promise<ReasoningResponse> {
-  return request<ReasoningResponse>("/reason", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  }, true);
+  return request<ReasoningResponse>("/reason", { method: "POST", body: JSON.stringify(payload) }, true);
 }
 
 export async function login(email: string, password: string): Promise<AuthRead> {
@@ -74,17 +125,36 @@ export async function register(payload: RegisterPayload): Promise<AuthRead> {
   return result;
 }
 
-export async function refreshSession(): Promise<AuthRead> {
-  const result = await request<AuthRead>("/auth/refresh", { method: "POST" });
-  setAccessToken(result.access_token);
-  return result;
+/**
+ * Rotate the refresh cookie and get a new access token. Concurrent callers share one
+ * request: the server rotates the token, so a second parallel refresh would be rejected.
+ */
+export function refreshSession(): Promise<AuthRead> {
+  if (!refreshInFlight) {
+    refreshInFlight = request<AuthRead>("/auth/refresh", { method: "POST" })
+      .then((result) => {
+        setAccessToken(result.access_token);
+        return result;
+      })
+      .finally(() => {
+        refreshInFlight = null;
+      });
+  }
+  return refreshInFlight;
 }
 
 export async function logout(): Promise<void> {
-  await request<{ message: string }>("/auth/logout", { method: "POST" });
-  setAccessToken(null);
+  try {
+    await request<{ message: string }>("/auth/logout", { method: "POST" });
+  } finally {
+    setAccessToken(null);
+  }
 }
 
 export function getDashboard(): Promise<DashboardRead> {
   return request<DashboardRead>("/me/dashboard", { cache: "no-store" }, true);
+}
+
+export function getAttempts(limit = 50): Promise<AttemptRead[]> {
+  return request<AttemptRead[]>(`/me/attempts?limit=${limit}`, { cache: "no-store" }, true);
 }

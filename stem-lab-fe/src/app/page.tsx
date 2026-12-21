@@ -27,9 +27,11 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 
 import {
+  ApiError,
+  getAttempts,
   getDashboard,
   getHealth,
   getProblems,
@@ -38,8 +40,10 @@ import {
   reasonAboutProblem,
   refreshSession,
   register,
+  setSessionExpiredHandler,
 } from "@/lib/api";
 import type {
+  AttemptRead,
   DashboardRead,
   HealthRead,
   ProblemRead,
@@ -53,6 +57,20 @@ const subjectMeta: Record<Subject, { label: string; short: string; icon: typeof 
   math: { label: "Toán học", short: "Toán", icon: Sigma },
   physics: { label: "Vật lý", short: "Lý", icon: Orbit },
   chemistry: { label: "Hóa học", short: "Hóa", icon: FlaskConical },
+};
+
+type View = "lab" | "history" | "achievements";
+
+const viewTitles: Record<View, string> = {
+  lab: "Phòng học AI",
+  history: "Lộ trình của tôi",
+  achievements: "Thành tích",
+};
+
+const modeTitles: Record<ReasoningMode, string> = {
+  direct: "Nhanh",
+  guided: "Có hướng dẫn",
+  self_consistency: "Kiểm chứng sâu",
 };
 
 const modes: Array<{
@@ -89,6 +107,9 @@ export default function Home() {
   const [customMode, setCustomMode] = useState(false);
   const [customProblem, setCustomProblem] = useState("");
   const [studentAnswer, setStudentAnswer] = useState("");
+  const [studentFinal, setStudentFinal] = useState("");
+  const [view, setView] = useState<View>("lab");
+  const [attempts, setAttempts] = useState<AttemptRead[] | null>(null);
   const [mode, setMode] = useState<ReasoningMode>("guided");
   const [samples, setSamples] = useState(5);
   const [result, setResult] = useState<ReasoningResponse | null>(null);
@@ -147,6 +168,34 @@ export default function Home() {
     };
   }, []);
 
+  useEffect(() => {
+    setSessionExpiredHandler(() => {
+      setUser(null);
+      setDashboard(null);
+      setAttempts(null);
+      setResult(null);
+      setAuthMode("login");
+      setError("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+    });
+    return () => setSessionExpiredHandler(null);
+  }, []);
+
+  const loadHistory = useCallback(async () => {
+    try {
+      setAttempts(await getAttempts());
+    } catch (exception) {
+      setError(toError(exception));
+    }
+  }, []);
+
+  function openView(next: View) {
+    setView(next);
+    setMobileNav(false);
+    setError(null);
+    if (next === "history") void loadHistory();
+    if (next === "achievements") void getDashboard().then(setDashboard).catch((exception) => setError(toError(exception)));
+  }
+
   async function handleAuth(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
@@ -162,11 +211,16 @@ export default function Home() {
             grade: authGrade,
           });
       setUser(session.user);
+      setAuthPassword("");
+      setView("lab");
       const [nextProblems, nextDashboard] = await Promise.all([getProblems(), getDashboard()]);
       setProblems(nextProblems);
       setDashboard(nextDashboard);
       const firstMath = nextProblems.find((problem) => problem.subject === "math");
-      if (firstMath) setSelectedId(firstMath.id);
+      if (firstMath) {
+        setSubject("math");
+        setSelectedId(firstMath.id);
+      }
     } catch (exception) {
       setError(toError(exception));
     } finally {
@@ -181,7 +235,11 @@ export default function Home() {
       setUser(null);
       setDashboard(null);
       setProblems([]);
+      setAttempts(null);
       setResult(null);
+      setStudentAnswer("");
+      setStudentFinal("");
+      setView("lab");
     }
   }
 
@@ -192,7 +250,9 @@ export default function Home() {
     setCustomMode(false);
     setResult(null);
     setStudentAnswer("");
+    setStudentFinal("");
     setMobileNav(false);
+    setView("lab");
   }
 
   function selectProblem(problem: ProblemRead) {
@@ -201,6 +261,7 @@ export default function Home() {
     setCustomMode(false);
     setResult(null);
     setStudentAnswer("");
+    setStudentFinal("");
   }
 
   async function handleSubmit(event: FormEvent) {
@@ -215,20 +276,27 @@ export default function Home() {
     setError(null);
     setResult(null);
     try {
+      const bankProblem = customMode ? null : selectedProblem;
       const response = await reasonAboutProblem({
-        problem_id: customMode ? undefined : selectedProblem?.id,
+        problem_id: bankProblem?.id,
         problem: problemText,
         subject,
-        grade: selectedProblem?.grade ?? 10,
-        difficulty: selectedProblem?.difficulty ?? "intermediate",
+        // Custom problems are pitched at the student's own grade.
+        grade: bankProblem?.grade ?? user?.grade ?? 10,
+        difficulty: bankProblem?.difficulty ?? "intermediate",
         mode,
         student_answer: studentAnswer.trim() || undefined,
+        student_final_answer: studentFinal.trim() || undefined,
         samples: mode === "self_consistency" ? samples : undefined,
       });
       setResult(response);
+      setAttempts(null);
       setDashboard(await getDashboard());
     } catch (exception) {
       setError(toError(exception));
+      if (exception instanceof ApiError && exception.status === 429) {
+        void getDashboard().then(setDashboard).catch(() => undefined);
+      }
     } finally {
       setBusy(false);
     }
@@ -237,6 +305,7 @@ export default function Home() {
   const SubjectIcon = subjectMeta[subject].icon;
   const modelReady = health?.model_ready ?? false;
   const masteryScore = Math.round(dashboard?.mastery_score ?? 0);
+  const limitReached = Boolean(dashboard && dashboard.daily_limit > 0 && dashboard.used_today >= dashboard.daily_limit);
   const initials = user?.name.split(/\s+/).slice(-2).map((part) => part[0]).join("").toUpperCase() || "ST";
 
   if (loading) {
@@ -295,23 +364,31 @@ export default function Home() {
         </div>
 
         <nav className="sideNav" aria-label="Điều hướng chính">
-          <button className="navItem navItemActive" type="button">
-            <Microscope size={19} />
-            Phòng học AI
-          </button>
-          <button className="navItem" type="button">
-            <Target size={19} />
-            Lộ trình của tôi
-          </button>
-          <button className="navItem" type="button">
+          {(
+            [
+              ["lab", Microscope],
+              ["history", Target],
+              ["achievements", Trophy],
+            ] as const
+          ).map(([id, Icon]) => (
+            <button
+              key={id}
+              className={`navItem ${view === id ? "navItemActive" : ""}`}
+              type="button"
+              aria-current={view === id ? "page" : undefined}
+              onClick={() => openView(id)}
+            >
+              <Icon size={19} />
+              {viewTitles[id]}
+            </button>
+          ))}
+          <button className="navItem navItemSoon" type="button" disabled title="Tính năng đang được phát triển">
             <BookOpenCheck size={19} />
             Sổ tay kiến thức
-          </button>
-          <button className="navItem" type="button">
-            <Trophy size={19} />
-            Thành tích
+            <small>Sắp có</small>
           </button>
         </nav>
+
 
         <div className="railSection">
           <span className="railLabel">Môn học</span>
@@ -338,13 +415,16 @@ export default function Home() {
         <div className="masteryCard">
           <div className="masteryTop">
             <Gauge size={18} />
-            <span>Tuần này</span>
+            <span>Mức thành thạo</span>
             <strong>{masteryScore}%</strong>
           </div>
           <div className="progressTrack">
             <span style={{ width: `${masteryScore}%` }} />
           </div>
-          <p>{dashboard?.verified_attempts ?? 0}/{dashboard?.total_attempts ?? 0} lượt đã kiểm chứng</p>
+          <p>
+            {dashboard?.correct_attempts ?? 0}/{dashboard?.checked_attempts ?? 0} lần tự giải đúng
+            {dashboard && dashboard.daily_limit > 0 ? ` · ${dashboard.used_today}/${dashboard.daily_limit} lượt hôm nay` : ""}
+          </p>
         </div>
 
         <div className="studentCard">
@@ -365,9 +445,13 @@ export default function Home() {
             <Menu size={22} />
           </button>
           <div className="crumb">
-            <span>Phòng học AI</span>
-            <ChevronRight size={14} />
-            <strong>{subjectMeta[subject].label}</strong>
+            <span>{viewTitles[view]}</span>
+            {view === "lab" ? (
+              <>
+                <ChevronRight size={14} />
+                <strong>{subjectMeta[subject].label}</strong>
+              </>
+            ) : null}
           </div>
           <div className="topActions">
             <div className={`modelStatus ${modelReady ? "modelStatusReady" : ""}`}>
@@ -382,6 +466,7 @@ export default function Home() {
         </header>
 
         <div className="contentWrap">
+          {view === "lab" ? (
           <section className="heroStrip">
             <div>
               <span className="eyebrow">AI STEM COACH</span>
@@ -401,6 +486,7 @@ export default function Home() {
               <span className="particle particleThree" />
             </div>
           </section>
+          ) : null}
 
           {error ? (
             <div className="errorBanner" role="alert">
@@ -412,6 +498,11 @@ export default function Home() {
             </div>
           ) : null}
 
+          {view === "history" ? (
+            <HistoryView attempts={attempts} onRefresh={() => void loadHistory()} onStart={() => openView("lab")} />
+          ) : view === "achievements" ? (
+            <AchievementsView dashboard={dashboard} />
+          ) : (
           <div className="workspaceGrid">
             <section className="problemColumn">
               <div className="sectionHeading">
@@ -442,6 +533,7 @@ export default function Home() {
                   <label htmlFor="custom-problem">Đề bài của em</label>
                   <textarea
                     id="custom-problem"
+                    maxLength={6000}
                     value={customProblem}
                     onChange={(event) => setCustomProblem(event.target.value)}
                     placeholder="Ví dụ: Một vật được ném thẳng đứng với vận tốc ban đầu…"
@@ -454,6 +546,7 @@ export default function Home() {
                   {filteredProblems.map((problem, index) => (
                     <button
                       className={`challengeCard ${selectedProblem?.id === problem.id ? "challengeCardActive" : ""}`}
+                      aria-pressed={selectedProblem?.id === problem.id}
                       key={problem.id}
                       type="button"
                       onClick={() => selectProblem(problem)}
@@ -483,12 +576,29 @@ export default function Home() {
                   </div>
                   <span className="optionalLabel">Không bắt buộc</span>
                 </div>
+                <label className="visuallyHidden" htmlFor="student-work">Cách làm của em</label>
                 <textarea
+                  id="student-work"
                   value={studentAnswer}
                   onChange={(event) => setStudentAnswer(event.target.value)}
-                  placeholder="Viết đáp án hoặc các bước em đã thử. AI sẽ tìm đúng điểm em đang vướng…"
+                  placeholder="Viết các bước em đã thử. AI sẽ tìm đúng điểm em đang vướng…"
                   rows={5}
+                  maxLength={3000}
                 />
+                <label className="finalAnswerField">
+                  <span>Đáp án cuối của em</span>
+                  <input
+                    value={studentFinal}
+                    onChange={(event) => setStudentFinal(event.target.value)}
+                    placeholder={customMode ? "Ví dụ: 12 m/s" : "Ví dụ: 27, 0,5 hoặc 2H₂ + O₂ → 2H₂O"}
+                    maxLength={200}
+                  />
+                  <small>
+                    {customMode
+                      ? "Bài tự nhập chưa có đáp án chuẩn nên không được chấm tự động."
+                      : "Hệ thống so đáp án này với đáp án chuẩn để tính mức thành thạo."}
+                  </small>
+                </label>
 
                 <div className="modeHeader">
                   <span>Chế độ suy luận</span>
@@ -513,6 +623,7 @@ export default function Home() {
                       <button
                         className={`modeCard ${mode === item.id ? "modeCardActive" : ""}`}
                         type="button"
+                        aria-pressed={mode === item.id}
                         key={item.id}
                         onClick={() => setMode(item.id)}
                       >
@@ -527,7 +638,12 @@ export default function Home() {
                   })}
                 </div>
 
-                <button className="reasonButton" type="submit" disabled={busy || loading || !health}>
+                {limitReached ? (
+                  <p className="limitNote" role="status">
+                    Em đã dùng hết {dashboard?.daily_limit} lượt phân tích hôm nay. Hãy quay lại vào ngày mai nhé.
+                  </p>
+                ) : null}
+                <button className="reasonButton" type="submit" disabled={busy || loading || !health || limitReached}>
                   {busy ? <LoaderCircle className="spin" size={20} /> : <BrainCircuit size={20} />}
                   {busy ? "AI đang đối chiếu các hướng giải…" : "Phân tích bài làm"}
                   {!busy ? <Send size={17} /> : null}
@@ -569,6 +685,7 @@ export default function Home() {
                     setCustomMode(true);
                     setCustomProblem(question);
                     setStudentAnswer("");
+                    setStudentFinal("");
                     setResult(null);
                     window.scrollTo({ top: 240, behavior: "smooth" });
                   }}
@@ -576,6 +693,7 @@ export default function Home() {
               )}
             </aside>
           </div>
+          )}
         </div>
       </main>
     </div>
@@ -652,7 +770,11 @@ function ResultPanel({
       <div className="feedbackCard">
         <GraduationCap size={20} />
         <div>
-          <span className="resultLabel">Phản hồi cho em</span>
+          <span className="resultLabel">
+            Phản hồi cho em
+            {result.student_verified === true ? <em className="studentBadge studentBadgeRight">Em làm đúng</em> : null}
+            {result.student_verified === false ? <em className="studentBadge studentBadgeWrong">Chưa đúng</em> : null}
+          </span>
           <p>{result.student_feedback}</p>
         </div>
       </div>
@@ -696,6 +818,152 @@ function ResultPanel({
       </div>
     </div>
   );
+}
+
+function HistoryView({
+  attempts,
+  onRefresh,
+  onStart,
+}: {
+  attempts: AttemptRead[] | null;
+  onRefresh: () => void;
+  onStart: () => void;
+}) {
+  return (
+    <section className="panelView" aria-labelledby="history-title">
+      <div className="sectionHeading">
+        <div>
+          <span className="sectionKicker">Lịch sử</span>
+          <h2 id="history-title">Các lượt phân tích gần đây</h2>
+        </div>
+        <button className="customToggle" type="button" onClick={onRefresh}>
+          <RefreshCcw size={16} />
+          Tải lại
+        </button>
+      </div>
+      {attempts === null ? (
+        <div className="loadingCard">
+          <LoaderCircle className="spin" size={24} />
+          Đang tải lịch sử…
+        </div>
+      ) : attempts.length === 0 ? (
+        <div className="emptyLab">
+          <strong>Chưa có lượt nào</strong>
+          <p>Hãy chọn một thử thách và để AI phân tích bài làm của em.</p>
+          <button className="reasonButton" type="button" onClick={onStart}>
+            <Microscope size={18} /> Vào phòng học
+          </button>
+        </div>
+      ) : (
+        <ul className="historyList">
+          {attempts.map((attempt) => (
+            <li key={attempt.id} className="historyItem">
+              <span className={`subjectDot subjectDot-${attempt.subject}`}>
+                {(() => {
+                  const Icon = subjectMeta[attempt.subject].icon;
+                  return <Icon size={16} />;
+                })()}
+              </span>
+              <div className="historyBody">
+                <strong>{attempt.problem_title}</strong>
+                <span>
+                  {subjectMeta[attempt.subject].short} · {modeTitles[attempt.mode] ?? attempt.mode} ·{" "}
+                  {formatDate(attempt.created_at)}
+                </span>
+                {attempt.final_answer ? <span>Đáp án AI: {attempt.final_answer}</span> : null}
+              </div>
+              <span className={`historyStatus historyStatus-${attemptTone(attempt)}`}>{attemptLabel(attempt)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function AchievementsView({ dashboard }: { dashboard: DashboardRead | null }) {
+  if (!dashboard) {
+    return (
+      <div className="loadingCard">
+        <LoaderCircle className="spin" size={24} />
+        Đang tải thành tích…
+      </div>
+    );
+  }
+  const accuracy = dashboard.checked_attempts
+    ? Math.round((100 * dashboard.correct_attempts) / dashboard.checked_attempts)
+    : 0;
+  const stats: Array<[string, string]> = [
+    ["Chuỗi hiện tại", `${dashboard.current_streak} ngày`],
+    ["Chuỗi dài nhất", `${dashboard.longest_streak} ngày`],
+    ["Lượt phân tích", String(dashboard.total_attempts)],
+    ["Tự giải đúng", `${dashboard.correct_attempts}/${dashboard.checked_attempts} (${accuracy}%)`],
+  ];
+  return (
+    <section className="panelView" aria-labelledby="achievements-title">
+      <div className="sectionHeading">
+        <div>
+          <span className="sectionKicker">Tiến bộ</span>
+          <h2 id="achievements-title">Thành tích của em</h2>
+        </div>
+      </div>
+      <div className="statGrid">
+        {stats.map(([label, value]) => (
+          <div key={label} className="statCard">
+            <span>{label}</span>
+            <strong>{value}</strong>
+          </div>
+        ))}
+      </div>
+      <div className="sectionHeading compactHeading">
+        <div>
+          <span className="sectionKicker">Kỹ năng</span>
+          <h2>Mức thành thạo theo kỹ năng</h2>
+        </div>
+      </div>
+      {dashboard.mastery.length === 0 ? (
+        <p className="mutedNote">
+          Ghi đáp án cuối khi giải các bài có sẵn để hệ thống chấm và theo dõi từng kỹ năng của em.
+        </p>
+      ) : (
+        <ul className="skillList">
+          {dashboard.mastery.map((item) => (
+            <li key={`${item.subject}-${item.skill}`}>
+              <div>
+                <strong>{item.skill}</strong>
+                <span>
+                  {subjectMeta[item.subject].short} · đúng {item.correct_count}/{item.attempts_count}
+                </span>
+              </div>
+              <div className="progressTrack" aria-hidden="true">
+                <span style={{ width: `${Math.round(item.score)}%` }} />
+              </div>
+              <em>{Math.round(item.score)}%</em>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function attemptTone(attempt: AttemptRead): "good" | "bad" | "neutral" {
+  if (attempt.status === "failed") return "bad";
+  if (attempt.student_verified === true) return "good";
+  if (attempt.student_verified === false) return "bad";
+  return "neutral";
+}
+
+function attemptLabel(attempt: AttemptRead): string {
+  if (attempt.status === "failed") return "Lỗi";
+  if (attempt.status === "processing") return "Đang xử lý";
+  if (attempt.student_verified === true) return "Em làm đúng";
+  if (attempt.student_verified === false) return "Chưa đúng";
+  return "Đã phân tích";
+}
+
+function formatDate(value: string): string {
+  return new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "short" }).format(new Date(value));
 }
 
 function difficultyLabel(value: ProblemRead["difficulty"]): string {
