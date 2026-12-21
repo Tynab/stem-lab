@@ -39,6 +39,8 @@ class ReasoningRequest(BaseModel):
     difficulty: Difficulty = "intermediate"
     mode: ReasoningMode = "guided"
     student_answer: str | None = Field(default=None, max_length=3000)
+    # Short final answer used for automatic checking; the free-form work above is only context.
+    student_final_answer: str | None = Field(default=None, max_length=200)
     samples: int | None = Field(default=None, ge=3, le=9)
 
     @model_validator(mode="after")
@@ -82,5 +84,7 @@ class ReasoningResponse(BaseModel):
     candidates: list[CandidateSummary]
     verification: VerificationRead
     student_feedback: str
+    # True/False when the student's final answer could be checked against the answer key.
+    student_verified: bool | None = None
     misconception: str | None = None
     follow_up_questions: list[str]

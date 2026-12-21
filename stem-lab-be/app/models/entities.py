@@ -80,6 +80,9 @@ class LearningAttempt(Base):
     difficulty: Mapped[str] = mapped_column(String(20))
     mode: Mapped[str] = mapped_column(String(30))
     student_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    student_final_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Whether the student's own final answer matched the answer key (None = not checked).
+    student_verified: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     final_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
     verified: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)

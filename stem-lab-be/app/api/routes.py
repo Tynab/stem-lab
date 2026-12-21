@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -12,7 +13,7 @@ from app.db.session import get_db
 from app.models import LearningAttempt, Problem, ReasoningResult, User
 from app.schemas.learning import AttemptRead, DashboardRead
 from app.schemas.reasoning import HealthRead, ProblemRead, ReasoningRequest, ReasoningResponse, Subject
-from app.services.learning import get_dashboard, list_attempts, update_progress
+from app.services.learning import count_attempts_today, get_dashboard, list_attempts, update_progress
 from app.services.openai_engine import (
     OpenAIConfigurationError,
     OpenAIEngine,
@@ -23,6 +24,7 @@ from app.services.problem_bank import ProblemRecord
 from app.services.reasoning import solve_problem
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 def get_engine(settings: Settings = Depends(get_settings)) -> OpenAIEngine:
@@ -31,7 +33,11 @@ def get_engine(settings: Settings = Depends(get_settings)) -> OpenAIEngine:
 
 @router.get("/health", response_model=HealthRead)
 def health(settings: Settings = Depends(get_settings), db: Session = Depends(get_db)) -> HealthRead:
-    db.execute(text("SELECT 1"))
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception as exc:
+        logger.exception("Health check could not reach the database")
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database unavailable.") from exc
     return HealthRead(
         status="ok",
         app_name=settings.app_name,
@@ -64,6 +70,16 @@ def reason(
     user: User = Depends(get_current_user),
 ) -> ReasoningResponse:
     problem = db.get(Problem, payload.problem_id) if payload.problem_id else None
+    if payload.problem_id and (problem is None or not problem.is_active):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy bài tập.")
+    if (
+        settings.reason_daily_limit
+        and count_attempts_today(db, user.id, settings.timezone) >= settings.reason_daily_limit
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Em đã dùng hết {settings.reason_daily_limit} lượt phân tích hôm nay. Hãy quay lại vào ngày mai nhé.",
+        )
     record = ProblemRecord.from_model(problem) if problem else None
     attempt = LearningAttempt(
         user_id=user.id,
@@ -74,6 +90,7 @@ def reason(
         difficulty=problem.difficulty if problem else payload.difficulty,
         mode=payload.mode,
         student_answer=payload.student_answer,
+        student_final_answer=payload.student_final_answer,
     )
     db.add(attempt)
     db.commit()
@@ -88,15 +105,20 @@ def reason(
         attempt.status = "failed"
         db.commit()
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
-    except (ValueError, KeyError, TypeError) as exc:
+    except Exception as exc:
+        logger.exception("Reasoning failed for attempt %s", attempt.id)
         attempt.status = "failed"
         db.commit()
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Không tạo được lời giải. Vui lòng thử lại.",
+        ) from exc
 
     result.attempt_id = attempt.id
     try:
         attempt.final_answer = result.final_answer
         attempt.verified = result.verification.passed
+        attempt.student_verified = result.student_verified
         attempt.confidence = result.confidence
         attempt.status = "completed"
         attempt.completed_at = datetime.now(UTC)
@@ -111,9 +133,10 @@ def reason(
                 misconception=result.misconception,
             )
         )
-        update_progress(db, attempt, problem)
+        update_progress(db, attempt, problem, settings.timezone)
         db.commit()
     except Exception as exc:
+        logger.exception("Could not save the result of attempt %s", attempt.id)
         attempt_id = attempt.id
         db.rollback()
         failed_attempt = db.get(LearningAttempt, attempt_id)
@@ -137,5 +160,9 @@ def attempts(
 
 
 @router.get("/me/dashboard", response_model=DashboardRead)
-def dashboard(db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> DashboardRead:
-    return get_dashboard(db, user.id)
+def dashboard(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    user: User = Depends(get_current_user),
+) -> DashboardRead:
+    return get_dashboard(db, user.id, settings)

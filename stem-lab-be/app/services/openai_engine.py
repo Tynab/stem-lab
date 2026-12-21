@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from app.core.config import Settings
+
+logger = logging.getLogger(__name__)
 
 
 class OpenAIConfigurationError(RuntimeError):
@@ -33,7 +36,7 @@ class OpenAIEngine:
         del do_sample
         del seed
         if not self.settings.openai_api_key:
-            raise OpenAIConfigurationError("OPENAI_API_KEY is not configured.")
+            raise OpenAIConfigurationError("Máy chủ chưa cấu hình OPENAI_API_KEY.")
 
         if self._client is None:
             try:
@@ -56,14 +59,21 @@ class OpenAIEngine:
                 input=input_text,
                 max_output_tokens=self.settings.openai_max_output_tokens,
                 reasoning={"effort": self.settings.openai_reasoning_effort},
+                text={"format": {"type": "json_object"}},
                 store=False,
             )
         except Exception as exc:
-            raise OpenAIGenerationError(f"OpenAI inference failed: {exc}") from exc
+            logger.exception("OpenAI request failed")
+            raise OpenAIGenerationError("Không gọi được mô hình AI. Vui lòng thử lại sau.") from exc
+
+        if getattr(response, "status", None) == "incomplete":
+            reason = getattr(getattr(response, "incomplete_details", None), "reason", None)
+            logger.warning("OpenAI response incomplete: %s", reason)
+            raise OpenAIGenerationError("Mô hình AI trả lời chưa hết. Hãy thử lại hoặc tăng OPENAI_MAX_OUTPUT_TOKENS.")
 
         content = response.output_text
         if not content or not content.strip():
-            raise OpenAIGenerationError("OpenAI returned an empty response.")
+            raise OpenAIGenerationError("Mô hình AI không trả về nội dung.")
         return content.strip()
 
 
