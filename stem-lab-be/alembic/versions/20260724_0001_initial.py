@@ -1,9 +1,16 @@
-"""Create authentication and learning schema, then seed the problem bank."""
+"""Create authentication and learning schema, then seed the problem bank.
+
+The schema is written out explicitly (instead of ``Base.metadata.create_all``) so
+that later migrations can change models without altering what this revision does.
+"""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
+import sqlalchemy as sa
 from alembic import op
-from app.db.base import Base
+
 from app.services.problem_bank import PROBLEMS
 
 revision = "20260724_0001"
@@ -13,11 +20,140 @@ depends_on = None
 
 
 def upgrade() -> None:
-    bind = op.get_bind()
-    Base.metadata.create_all(bind=bind)
-    problem_table = Base.metadata.tables["problems"]
+    op.create_table(
+        "problems",
+        sa.Column("id", sa.String(length=64), nullable=False),
+        sa.Column("subject", sa.String(length=20), nullable=False),
+        sa.Column("topic", sa.String(length=120), nullable=False),
+        sa.Column("grade", sa.Integer(), nullable=False),
+        sa.Column("difficulty", sa.String(length=20), nullable=False),
+        sa.Column("title", sa.String(length=200), nullable=False),
+        sa.Column("prompt", sa.Text(), nullable=False),
+        sa.Column("skills", sa.JSON(), nullable=False),
+        sa.Column("estimated_minutes", sa.Integer(), nullable=False),
+        sa.Column("expected_answer", sa.Text(), nullable=False),
+        sa.Column("verification_method", sa.String(length=40), nullable=False),
+        sa.Column("explanation_anchor", sa.Text(), nullable=False),
+        sa.Column("is_active", sa.Boolean(), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.PrimaryKeyConstraint("id"),
+    )
+    op.create_index(op.f("ix_problems_subject"), "problems", ["subject"], unique=False)
+    op.create_table(
+        "users",
+        sa.Column("id", sa.String(length=36), nullable=False),
+        sa.Column("email", sa.String(length=320), nullable=False),
+        sa.Column("name", sa.String(length=120), nullable=False),
+        sa.Column("password_hash", sa.String(length=255), nullable=False),
+        sa.Column("role", sa.String(length=20), nullable=False),
+        sa.Column("grade", sa.Integer(), nullable=True),
+        sa.Column("is_active", sa.Boolean(), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.PrimaryKeyConstraint("id"),
+    )
+    op.create_index(op.f("ix_users_email"), "users", ["email"], unique=True)
+    op.create_index(op.f("ix_users_role"), "users", ["role"], unique=False)
+    op.create_table(
+        "learning_attempts",
+        sa.Column("id", sa.String(length=36), nullable=False),
+        sa.Column("user_id", sa.String(length=36), nullable=False),
+        sa.Column("problem_id", sa.String(length=64), nullable=True),
+        sa.Column("custom_problem", sa.Text(), nullable=True),
+        sa.Column("subject", sa.String(length=20), nullable=False),
+        sa.Column("grade", sa.Integer(), nullable=False),
+        sa.Column("difficulty", sa.String(length=20), nullable=False),
+        sa.Column("mode", sa.String(length=30), nullable=False),
+        sa.Column("student_answer", sa.Text(), nullable=True),
+        sa.Column("final_answer", sa.Text(), nullable=True),
+        sa.Column("verified", sa.Boolean(), nullable=True),
+        sa.Column("confidence", sa.Float(), nullable=True),
+        sa.Column("status", sa.String(length=20), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("completed_at", sa.DateTime(timezone=True), nullable=True),
+        sa.ForeignKeyConstraint(["problem_id"], ["problems.id"], ondelete="SET NULL"),
+        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
+        sa.PrimaryKeyConstraint("id"),
+    )
+    op.create_index(op.f("ix_learning_attempts_status"), "learning_attempts", ["status"], unique=False)
+    op.create_index(op.f("ix_learning_attempts_subject"), "learning_attempts", ["subject"], unique=False)
+    op.create_index(op.f("ix_learning_attempts_user_id"), "learning_attempts", ["user_id"], unique=False)
+    op.create_table(
+        "learning_streaks",
+        sa.Column("id", sa.String(length=36), nullable=False),
+        sa.Column("user_id", sa.String(length=36), nullable=False),
+        sa.Column("current_days", sa.Integer(), nullable=False),
+        sa.Column("longest_days", sa.Integer(), nullable=False),
+        sa.Column("last_activity_date", sa.Date(), nullable=True),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
+        sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint("user_id"),
+    )
+    op.create_table(
+        "mastery_records",
+        sa.Column("id", sa.String(length=36), nullable=False),
+        sa.Column("user_id", sa.String(length=36), nullable=False),
+        sa.Column("subject", sa.String(length=20), nullable=False),
+        sa.Column("skill", sa.String(length=120), nullable=False),
+        sa.Column("attempts_count", sa.Integer(), nullable=False),
+        sa.Column("correct_count", sa.Integer(), nullable=False),
+        sa.Column("score", sa.Float(), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
+        sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint("user_id", "subject", "skill", name="uq_mastery_user_subject_skill"),
+    )
+    op.create_index(op.f("ix_mastery_records_user_id"), "mastery_records", ["user_id"], unique=False)
+    op.create_table(
+        "refresh_tokens",
+        sa.Column("id", sa.String(length=36), nullable=False),
+        sa.Column("user_id", sa.String(length=36), nullable=False),
+        sa.Column("token_hash", sa.String(length=64), nullable=False),
+        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("revoked_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),
+        sa.PrimaryKeyConstraint("id"),
+    )
+    op.create_index(op.f("ix_refresh_tokens_token_hash"), "refresh_tokens", ["token_hash"], unique=True)
+    op.create_index(op.f("ix_refresh_tokens_user_id"), "refresh_tokens", ["user_id"], unique=False)
+    op.create_table(
+        "reasoning_results",
+        sa.Column("id", sa.String(length=36), nullable=False),
+        sa.Column("attempt_id", sa.String(length=36), nullable=False),
+        sa.Column("model_id", sa.String(length=255), nullable=False),
+        sa.Column("execution_mode", sa.String(length=30), nullable=False),
+        sa.Column("content", sa.JSON(), nullable=False),
+        sa.Column("candidates", sa.JSON(), nullable=False),
+        sa.Column("verification", sa.JSON(), nullable=False),
+        sa.Column("misconception", sa.Text(), nullable=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.ForeignKeyConstraint(["attempt_id"], ["learning_attempts.id"], ondelete="CASCADE"),
+        sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint("attempt_id"),
+    )
+
+    problems = sa.table(
+        "problems",
+        sa.column("id", sa.String),
+        sa.column("subject", sa.String),
+        sa.column("topic", sa.String),
+        sa.column("grade", sa.Integer),
+        sa.column("difficulty", sa.String),
+        sa.column("title", sa.String),
+        sa.column("prompt", sa.Text),
+        sa.column("skills", sa.JSON),
+        sa.column("estimated_minutes", sa.Integer),
+        sa.column("expected_answer", sa.Text),
+        sa.column("verification_method", sa.String),
+        sa.column("explanation_anchor", sa.Text),
+        sa.column("is_active", sa.Boolean),
+        sa.column("created_at", sa.DateTime(timezone=True)),
+    )
+    seeded_at = datetime.now(UTC)
     op.bulk_insert(
-        problem_table,
+        problems,
         [
             {
                 "id": item.id,
@@ -33,6 +169,7 @@ def upgrade() -> None:
                 "verification_method": item.verification_method,
                 "explanation_anchor": item.explanation_anchor,
                 "is_active": True,
+                "created_at": seeded_at,
             }
             for item in PROBLEMS
         ],
@@ -40,4 +177,13 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    Base.metadata.drop_all(bind=op.get_bind())
+    for table in (
+        "reasoning_results",
+        "refresh_tokens",
+        "mastery_records",
+        "learning_streaks",
+        "learning_attempts",
+        "users",
+        "problems",
+    ):
+        op.drop_table(table)
