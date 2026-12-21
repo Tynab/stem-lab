@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from app.schemas.reasoning import Difficulty, ProblemRead, Subject
 from app.models import Problem
+from app.schemas.reasoning import Difficulty, ProblemRead, Subject
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,7 +35,7 @@ class ProblemRecord:
         )
 
     @classmethod
-    def from_model(cls, problem: Problem) -> "ProblemRecord":
+    def from_model(cls, problem: Problem) -> ProblemRecord:
         return cls(
             id=problem.id,
             subject=problem.subject,  # type: ignore[arg-type]

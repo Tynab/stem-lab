@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import jwt
 from pwdlib import PasswordHash
 
 from app.core.config import Settings
-
 
 password_hash = PasswordHash.recommended()
 ALGORITHM = "HS256"
@@ -24,7 +23,7 @@ def verify_password(password: str, hashed: str) -> bool:
 
 def create_access_token(user_id: str, settings: Settings) -> tuple[str, int]:
     seconds = settings.access_token_minutes * 60
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     payload = {"sub": user_id, "type": "access", "iat": now, "exp": now + timedelta(seconds=seconds)}
     return jwt.encode(payload, settings.secret_key, algorithm=ALGORITHM), seconds
 

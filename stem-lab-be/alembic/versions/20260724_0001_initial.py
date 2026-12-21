@@ -1,11 +1,10 @@
 """Create authentication and learning schema, then seed the problem bank."""
+
 from __future__ import annotations
 
 from alembic import op
-
 from app.db.base import Base
 from app.services.problem_bank import PROBLEMS
-
 
 revision = "20260724_0001"
 down_revision = None

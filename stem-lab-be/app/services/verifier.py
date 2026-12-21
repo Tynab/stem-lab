@@ -3,13 +3,16 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
+from typing import Literal
 
 from app.services.problem_bank import ProblemRecord
+
+VerificationStatus = Literal["verified", "rejected", "consensus_only", "unavailable"]
 
 
 @dataclass(frozen=True, slots=True)
 class VerificationResult:
-    status: str
+    status: VerificationStatus
     passed: bool | None
     method: str
     message: str
@@ -27,7 +30,9 @@ def verify_answer(answer: str, problem: ProblemRecord | None) -> VerificationRes
     if problem.verification_method == "numeric":
         expected = _first_number(problem.expected_answer)
         actual = _first_number(answer)
-        passed = expected is not None and actual is not None and math.isclose(actual, expected, rel_tol=1e-6, abs_tol=1e-6)
+        passed = (
+            expected is not None and actual is not None and math.isclose(actual, expected, rel_tol=1e-6, abs_tol=1e-6)
+        )
     elif problem.verification_method == "chemical_equation":
         passed = _normalize_equation(answer) == _normalize_equation(problem.expected_answer)
     else:
@@ -64,13 +69,7 @@ def _first_number(value: str) -> float | None:
 
 
 def _normalize_equation(value: str) -> str:
-    normalized = (
-        value.lower()
-        .replace("₂", "2")
-        .replace("₃", "3")
-        .replace("→", "->")
-        .replace("=", "->")
-    )
+    normalized = value.lower().replace("₂", "2").replace("₃", "3").replace("→", "->").replace("=", "->")
     normalized = re.sub(r"answer\s*:", "", normalized)
     return re.sub(r"[^a-z0-9+>\\-]", "", normalized)
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
 from sqlalchemy import select
@@ -19,14 +19,13 @@ from app.db.session import get_db
 from app.models import RefreshToken, User
 from app.schemas.auth import AuthRead, LoginRequest, MessageRead, RegisterRequest, UserRead
 
-
 router = APIRouter(prefix="/auth", tags=["auth"])
 REFRESH_COOKIE = "stemlab_refresh"
 
 
 def _issue_session(user: User, response: Response, db: Session, settings: Settings) -> AuthRead:
     raw_refresh = create_refresh_token()
-    expires_at = datetime.now(timezone.utc) + timedelta(days=settings.refresh_token_days)
+    expires_at = datetime.now(UTC) + timedelta(days=settings.refresh_token_days)
     db.add(RefreshToken(user_id=user.id, token_hash=token_digest(raw_refresh), expires_at=expires_at))
     db.commit()
     response.set_cookie(
@@ -90,10 +89,10 @@ def refresh(
     if not refresh_cookie:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Không tìm thấy phiên đăng nhập.")
     stored = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_digest(refresh_cookie)))
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     stored_expiry = stored.expires_at if stored is not None else None
     if stored_expiry is not None and stored_expiry.tzinfo is None:
-        stored_expiry = stored_expiry.replace(tzinfo=timezone.utc)
+        stored_expiry = stored_expiry.replace(tzinfo=UTC)
     if stored is None or stored.revoked_at is not None or stored_expiry is None or stored_expiry < now:
         response.delete_cookie(REFRESH_COOKIE, path="/api/auth")
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Phiên đăng nhập đã hết hạn.")
@@ -114,7 +113,7 @@ def logout(
     if refresh_cookie:
         stored = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == token_digest(refresh_cookie)))
         if stored is not None and stored.revoked_at is None:
-            stored.revoked_at = datetime.now(timezone.utc)
+            stored.revoked_at = datetime.now(UTC)
             db.commit()
     response.delete_cookie(REFRESH_COOKIE, path="/api/auth")
     return MessageRead(message="Đã đăng xuất.")

@@ -4,7 +4,6 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-
 Subject = Literal["math", "physics", "chemistry"]
 Difficulty = Literal["foundation", "intermediate", "advanced"]
 ReasoningMode = Literal["direct", "guided", "self_consistency"]
@@ -43,7 +42,7 @@ class ReasoningRequest(BaseModel):
     samples: int | None = Field(default=None, ge=3, le=9)
 
     @model_validator(mode="after")
-    def ensure_problem_source(self) -> "ReasoningRequest":
+    def ensure_problem_source(self) -> ReasoningRequest:
         if not self.problem_id and not (self.problem or "").strip():
             raise ValueError("Provide problem_id or problem.")
         return self

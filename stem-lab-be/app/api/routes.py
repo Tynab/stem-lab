@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select, text
@@ -12,16 +12,15 @@ from app.db.session import get_db
 from app.models import LearningAttempt, Problem, ReasoningResult, User
 from app.schemas.learning import AttemptRead, DashboardRead
 from app.schemas.reasoning import HealthRead, ProblemRead, ReasoningRequest, ReasoningResponse, Subject
+from app.services.learning import get_dashboard, list_attempts, update_progress
 from app.services.openai_engine import (
     OpenAIConfigurationError,
     OpenAIEngine,
     OpenAIGenerationError,
     get_openai_engine,
 )
-from app.services.learning import get_dashboard, list_attempts, update_progress
 from app.services.problem_bank import ProblemRecord
 from app.services.reasoning import solve_problem
-
 
 router = APIRouter()
 
@@ -100,7 +99,7 @@ def reason(
         attempt.verified = result.verification.passed
         attempt.confidence = result.confidence
         attempt.status = "completed"
-        attempt.completed_at = datetime.now(timezone.utc)
+        attempt.completed_at = datetime.now(UTC)
         db.add(
             ReasoningResult(
                 attempt_id=attempt.id,

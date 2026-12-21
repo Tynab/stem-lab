@@ -72,13 +72,18 @@ def list_attempts(db: Session, user_id: str, limit: int = 20) -> list[AttemptRea
 
 def get_dashboard(db: Session, user_id: str) -> DashboardRead:
     total = db.scalar(select(func.count()).select_from(LearningAttempt).where(LearningAttempt.user_id == user_id)) or 0
-    verified = db.scalar(
-        select(func.count()).select_from(LearningAttempt).where(
-            LearningAttempt.user_id == user_id,
-            LearningAttempt.status == "completed",
-            LearningAttempt.verified.is_(True),
+    verified = (
+        db.scalar(
+            select(func.count())
+            .select_from(LearningAttempt)
+            .where(
+                LearningAttempt.user_id == user_id,
+                LearningAttempt.status == "completed",
+                LearningAttempt.verified.is_(True),
+            )
         )
-    ) or 0
+        or 0
+    )
     records = db.scalars(
         select(MasteryRecord).where(MasteryRecord.user_id == user_id).order_by(MasteryRecord.score.desc())
     ).all()
