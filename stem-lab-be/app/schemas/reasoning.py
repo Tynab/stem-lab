@@ -10,12 +10,10 @@ ReasoningMode = Literal["direct", "guided", "self_consistency"]
 
 
 class HealthRead(BaseModel):
+    # Public and unauthenticated: keep deployment details (environment, model) out.
     status: str
     app_name: str
-    environment: str
     ai_provider: Literal["openai"]
-    execution_mode: str
-    model_id: str
     model_ready: bool
 
 

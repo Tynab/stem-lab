@@ -28,6 +28,10 @@ MAX_PARALLEL_SAMPLES = 5
 MAX_IMPLICIT_ANSWER_LENGTH = 40
 
 
+class OffTopicError(ValueError):
+    """The custom problem is not a maths, physics or chemistry exercise."""
+
+
 @dataclass(slots=True)
 class Candidate:
     final_answer: str
@@ -52,7 +56,7 @@ def solve_problem(
 
     prompt = record.prompt if record else (request.problem or "").strip()
     subject = record.subject if record else request.subject
-    sample_count = _sample_count(request, settings)
+    samples = sample_count(request, settings)
     candidates: list[Candidate] = []
 
     grade = record.grade if record else request.grade
@@ -69,6 +73,7 @@ def solve_problem(
                 student_answer=request.student_answer,
                 student_final_answer=request.student_final_answer,
                 sample_number=index + 1,
+                custom=record is None,
             ),
             do_sample=request.mode == "self_consistency",
             seed=42 + index,
@@ -85,11 +90,11 @@ def solve_problem(
             verification=verify_answer(parsed["final_answer"], record),
         )
 
-    if sample_count == 1:
+    if samples == 1:
         outcomes: list[Candidate | Exception] = [_capture(run_sample, 0)]
     else:
-        with ThreadPoolExecutor(max_workers=min(sample_count, MAX_PARALLEL_SAMPLES)) as pool:
-            outcomes = list(pool.map(lambda index: _capture(run_sample, index), range(sample_count)))
+        with ThreadPoolExecutor(max_workers=min(samples, MAX_PARALLEL_SAMPLES)) as pool:
+            outcomes = list(pool.map(lambda index: _capture(run_sample, index), range(samples)))
 
     candidates = [item for item in outcomes if isinstance(item, Candidate)]
     errors = [item for item in outcomes if isinstance(item, Exception)]
@@ -97,11 +102,14 @@ def solve_problem(
         if isinstance(error, OpenAIConfigurationError):
             raise error
     if not candidates:
+        off_topic = next((error for error in errors if isinstance(error, OffTopicError)), None)
+        if off_topic is not None:
+            raise off_topic
         if any(isinstance(error, OpenAIGenerationError) for error in errors):
             raise next(error for error in errors if isinstance(error, OpenAIGenerationError))
         raise OpenAIGenerationError("Mô hình AI trả về dữ liệu không đúng định dạng. Vui lòng thử lại.")
     if errors:
-        logger.warning("%d of %d samples failed and were skipped", len(errors), sample_count)
+        logger.warning("%d of %d samples failed and were skipped", len(errors), samples)
 
     selected, consensus = _select_candidate(candidates, record)
     student_answer = _checkable_student_answer(request)
@@ -143,7 +151,8 @@ def solve_problem(
     )
 
 
-def _sample_count(request: ReasoningRequest, settings: Settings) -> int:
+def sample_count(request: ReasoningRequest, settings: Settings) -> int:
+    """Number of model calls this request makes (also what it costs against the daily limit)."""
     if request.mode != "self_consistency":
         return 1
     return request.samples or settings.self_consistency_samples
@@ -159,6 +168,7 @@ def _build_messages(
     student_answer: str | None,
     student_final_answer: str | None,
     sample_number: int,
+    custom: bool = False,
 ) -> list[dict[str, str]]:
     mode_instruction = {
         "direct": "Giải ngắn gọn, tập trung vào công thức và đáp án.",
@@ -177,6 +187,11 @@ def _build_messages(
         "Không xuất suy luận nội bộ dài dòng; chỉ cung cấp các bước giải thích ngắn, có thể kiểm tra. "
         "Chỉ trả về một JSON object hợp lệ, không markdown."
     )
+    if custom:
+        system += (
+            " Chỉ nhận bài tập toán, vật lý hoặc hóa học. Nếu ĐỀ BÀI không phải bài tập thuộc các môn này "
+            '(ví dụ yêu cầu viết văn, dịch, lập trình hay trò chuyện), chỉ trả về {"off_topic": true}.'
+        )
     user = f"""
 Môn: {subject}
 Lớp: {grade}
@@ -218,6 +233,8 @@ def _parse_candidate(raw: str) -> dict[str, Any]:
 
     if not isinstance(payload, dict):
         raise ValueError("Model response must be a JSON object.")
+    if payload.get("off_topic") is True:
+        raise OffTopicError("Đề bài này không phải bài tập toán, vật lý hay hóa học. Hãy nhập một bài tập STEM nhé.")
     answer = str(payload.get("final_answer", "")).strip()
     if not answer:
         raise ValueError("Model response is missing final_answer.")
@@ -282,7 +299,7 @@ def _capture(func: Any, index: int) -> Candidate | Exception:
     try:
         return func(index)
     except (OpenAIConfigurationError, OpenAIGenerationError, ValueError, KeyError, TypeError) as exc:
-        if not isinstance(exc, OpenAIGenerationError | OpenAIConfigurationError):
+        if not isinstance(exc, OpenAIGenerationError | OpenAIConfigurationError | OffTopicError):
             logger.warning("Sample %d returned an unusable response: %s", index + 1, exc)
         return exc
 

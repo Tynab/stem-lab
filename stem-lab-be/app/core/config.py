@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from functools import lru_cache
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -43,9 +44,21 @@ class Settings(BaseSettings):
     cookie_samesite: Literal["lax", "strict", "none"] = Field(default="lax", alias="COOKIE_SAMESITE")
     # Day boundary for streaks and the daily limit (students are in Vietnam by default).
     app_timezone: str = Field(default="Asia/Ho_Chi_Minh", alias="APP_TIMEZONE")
-    # Analyses per user per local day; 0 turns the limit off. Each analysis costs OpenAI calls.
-    reason_daily_limit: int = Field(default=50, ge=0, le=10000, alias="REASON_DAILY_LIMIT")
+    # Model calls per user per local day; 0 turns the limit off. A guided analysis uses 1,
+    # a self-consistency analysis uses one per sample (3-9).
+    reason_daily_limit: int = Field(default=100, ge=0, le=100000, alias="REASON_DAILY_LIMIT")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
+    # Analyses one API process runs at once; further requests get 503 instead of queueing.
+    max_concurrent_analyses: int = Field(default=8, ge=1, le=200, alias="MAX_CONCURRENT_ANALYSES")
+    # Model calls across all users per local day (0 = no cap). Protects the OpenAI bill.
+    global_daily_call_limit: int = Field(default=0, ge=0, alias="GLOBAL_DAILY_CALL_LIMIT")
+    # Per client IP: attempts allowed per window (in-memory, per API process).
+    login_rate_limit: int = Field(default=10, ge=1, alias="LOGIN_RATE_LIMIT")
+    login_rate_window_seconds: int = Field(default=300, ge=1, alias="LOGIN_RATE_WINDOW_SECONDS")
+    register_rate_limit: int = Field(default=5, ge=1, alias="REGISTER_RATE_LIMIT")
+    register_rate_window_seconds: int = Field(default=3600, ge=1, alias="REGISTER_RATE_WINDOW_SECONDS")
+    db_pool_size: int = Field(default=10, ge=1, le=100, alias="DB_POOL_SIZE")
+    db_max_overflow: int = Field(default=10, ge=0, le=100, alias="DB_MAX_OVERFLOW")
 
     @field_validator("app_timezone")
     @classmethod
@@ -60,11 +73,19 @@ class Settings(BaseSettings):
     def _check_security(self) -> Settings:
         if len(self.secret_key) < 32:
             raise ValueError("SECRET_KEY must be at least 32 characters.")
-        if self.environment.lower() not in {"development", "test"} and self.secret_key in PLACEHOLDER_SECRET_KEYS:
+        if self.is_production and self.secret_key in PLACEHOLDER_SECRET_KEYS:
             raise ValueError("Set SECRET_KEY to a random value outside development.")
+        if self.is_production and not self.cookie_secure:
+            logging.getLogger(__name__).warning(
+                "COOKIE_SECURE is false outside development: the refresh cookie is sent over plain HTTP."
+            )
         if self.cookie_samesite == "none" and not self.cookie_secure:
             raise ValueError("COOKIE_SAMESITE=none requires COOKIE_SECURE=true.")
         return self
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment.lower() not in {"development", "test"}
 
     @property
     def timezone(self) -> ZoneInfo:
