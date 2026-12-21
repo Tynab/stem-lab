@@ -32,6 +32,7 @@ export interface ReasoningPayload {
   difficulty: Difficulty;
   mode: ReasoningMode;
   student_answer?: string;
+  student_final_answer?: string;
   samples?: number;
 }
 
@@ -69,6 +70,8 @@ export interface ReasoningResponse {
   candidates: CandidateSummary[];
   verification: VerificationRead;
   student_feedback: string;
+  /** true/false when the student's final answer was checked against the answer key. */
+  student_verified: boolean | null;
   misconception: string | null;
   follow_up_questions: string[];
 }
@@ -94,6 +97,11 @@ export interface AuthRead {
 export interface DashboardRead {
   total_attempts: number;
   verified_attempts: number;
+  checked_attempts: number;
+  correct_attempts: number;
+  used_today: number;
+  /** 0 means no daily limit. */
+  daily_limit: number;
   mastery_score: number;
   current_streak: number;
   longest_streak: number;
@@ -112,4 +120,18 @@ export interface RegisterPayload {
   password: string;
   role: "student" | "teacher";
   grade?: number;
+}
+
+export interface AttemptRead {
+  id: string;
+  problem_id: string | null;
+  problem_title: string;
+  subject: Subject;
+  mode: ReasoningMode;
+  final_answer: string | null;
+  verified: boolean | null;
+  student_verified: boolean | null;
+  confidence: number | null;
+  status: "processing" | "completed" | "failed";
+  created_at: string;
 }

@@ -1,0 +1,29 @@
+[project]
+name = "stem-lab-be"
+version = "0.1.0"
+description = "FastAPI backend for STEM Reasoning Lab"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+# B008: FastAPI declares dependencies as call defaults (Depends/Query/Cookie).
+# E501: the formatter owns line length; long Vietnamese string literals stay whole.
+ignore = ["B008", "E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+known-third-party = ["alembic"]
+
+[tool.mypy]
+plugins = ["pydantic.mypy"]
+python_version = "3.12"
+ignore_missing_imports = true
+check_untyped_defs = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning:fastapi.testclient"]

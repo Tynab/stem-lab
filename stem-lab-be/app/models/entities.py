@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
 def now_utc() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def new_id() -> str:
@@ -32,8 +32,8 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
 
-    refresh_tokens: Mapped[list["RefreshToken"]] = relationship(back_populates="user", cascade="all, delete-orphan")
-    attempts: Mapped[list["LearningAttempt"]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    refresh_tokens: Mapped[list[RefreshToken]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    attempts: Mapped[list[LearningAttempt]] = relationship(back_populates="user", cascade="all, delete-orphan")
 
 
 class RefreshToken(Base):
@@ -80,6 +80,9 @@ class LearningAttempt(Base):
     difficulty: Mapped[str] = mapped_column(String(20))
     mode: Mapped[str] = mapped_column(String(30))
     student_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    student_final_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Whether the student's own final answer matched the answer key (None = not checked).
+    student_verified: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     final_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
     verified: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -88,7 +91,9 @@ class LearningAttempt(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     user: Mapped[User] = relationship(back_populates="attempts")
-    reasoning_result: Mapped["ReasoningResult | None"] = relationship(back_populates="attempt", cascade="all, delete-orphan")
+    reasoning_result: Mapped[ReasoningResult | None] = relationship(
+        back_populates="attempt", cascade="all, delete-orphan"
+    )
 
 
 class ReasoningResult(Base):

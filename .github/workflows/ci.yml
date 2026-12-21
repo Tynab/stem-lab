@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (stem-lab-be)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: stem-lab-be
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: stemlab
+          POSTGRES_DB: stemlab
+          # Throwaway CI database on the runner: no password needed.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U stemlab" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: stem-lab-be/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy app tests
+      - run: pytest -q
+      - name: Migrations on PostgreSQL (upgrade, model drift check, downgrade, upgrade)
+        env:
+          DATABASE_URL: postgresql+psycopg://stemlab@localhost:5432/stemlab
+        run: |
+          alembic upgrade head
+          alembic check
+          alembic downgrade base
+          alembic upgrade head
+      - name: Migrations on SQLite
+        env:
+          DATABASE_URL: sqlite:///./ci.db
+        run: |
+          alembic upgrade head
+          alembic check
+
+  frontend:
+    name: Frontend (stem-lab-fe)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: stem-lab-fe
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: stem-lab-fe/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
+
+  docker:
+    name: Docker images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t stem-lab-be ./stem-lab-be
+      - run: docker build -t stem-lab-fe ./stem-lab-fe

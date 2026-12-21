@@ -2,7 +2,7 @@
   --navy: #11282a;
   --navy-soft: #1b3738;
   --ink: #172928;
-  --muted: #687a76;
+  --muted: #5f716d;
   --paper: #f8f8f2;
   --panel: #ffffff;
   --line: #dfe5dc;
@@ -830,7 +830,7 @@ textarea {
 }
 
 .optionalLabel {
-  color: #94a19c;
+  color: var(--muted);
   font-size: 9px;
   text-transform: uppercase;
 }
@@ -1530,4 +1530,252 @@ textarea {
   .confidenceRing {
     display: none;
   }
+}
+
+/* Accessibility helpers */
+.visuallyHidden {
+  border: 0;
+  clip: rect(0 0 0 0);
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  padding: 0;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+:where(button, a, input, select, textarea, summary):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.navItem:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.navItem:disabled:hover {
+  background: transparent;
+  color: #b7c8c4;
+}
+
+.navItemSoon small {
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+  font-size: 9px;
+  margin-left: auto;
+  padding: 2px 7px;
+}
+
+/* Final answer field in the answer panel */
+.finalAnswerField {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.finalAnswerField > span {
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.finalAnswerField input {
+  background: #fbfcf8;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  color: var(--ink);
+  font-size: 13px;
+  outline: none;
+  padding: 11px 13px;
+  width: 100%;
+}
+
+.finalAnswerField input:focus {
+  border-color: var(--green);
+  box-shadow: 0 0 0 3px rgba(23, 130, 89, 0.1);
+}
+
+.finalAnswerField small,
+.mutedNote {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.limitNote {
+  background: var(--orange-soft);
+  border-radius: 11px;
+  color: #8a4316;
+  font-size: 12px;
+  margin: 14px 0 0;
+  padding: 10px 13px;
+}
+
+.studentBadge {
+  border-radius: 999px;
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 800;
+  margin-left: 8px;
+  padding: 2px 8px;
+  text-transform: none;
+}
+
+.studentBadgeRight {
+  background: #e3f5ec;
+  color: var(--green);
+}
+
+.studentBadgeWrong {
+  background: #fbe9e7;
+  color: var(--red);
+}
+
+/* History and achievements views */
+.panelView {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  box-shadow: var(--shadow-soft);
+  display: grid;
+  gap: 16px;
+  padding: 22px;
+}
+
+.historyList,
+.skillList {
+  display: grid;
+  gap: 10px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.historyItem {
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: auto 1fr auto;
+  padding: 12px 14px;
+}
+
+.historyBody {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.historyBody strong {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.historyBody span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.historyStatus {
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+
+.historyStatus-good {
+  background: #e3f5ec;
+  color: var(--green);
+}
+
+.historyStatus-bad {
+  background: #fbe9e7;
+  color: var(--red);
+}
+
+.historyStatus-neutral {
+  background: var(--paper);
+  color: var(--muted);
+}
+
+.statGrid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+
+.statCard {
+  background: var(--paper);
+  border-radius: 13px;
+  display: grid;
+  gap: 4px;
+  padding: 14px;
+}
+
+.statCard span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.statCard strong {
+  font-size: 18px;
+}
+
+.skillList li {
+  align-items: center;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(140px, 1fr) 2fr auto;
+}
+
+.skillList li > div:first-child {
+  display: grid;
+  gap: 2px;
+}
+
+.skillList strong {
+  font-size: 12px;
+}
+
+.skillList span,
+.skillList em {
+  color: var(--muted);
+  font-size: 11px;
+  font-style: normal;
+}
+
+.skillList .progressTrack {
+  background: var(--line);
+}
+
+@media (max-width: 580px) {
+  .historyItem {
+    grid-template-columns: auto 1fr;
+  }
+
+  .historyStatus {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .skillList li {
+    grid-template-columns: 1fr auto;
+  }
+
+  .skillList .progressTrack {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+
+.skillList .progressTrack {
+  margin-top: 0;
+}
+
+.skillList .progressTrack span {
+  background: var(--lime-deep);
 }

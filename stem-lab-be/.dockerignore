@@ -12,4 +12,5 @@ tests
 .git
 .gitignore
 README.md
-requirements-local.txt
+requirements-dev.txt
+pyproject.toml

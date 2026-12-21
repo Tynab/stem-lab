@@ -1,0 +1,58 @@
+# Local full stack: PostgreSQL + API (stem-lab-be) + web app (stem-lab-fe).
+#   cp .env.example .env   # then fill in OPENAI_API_KEY, SECRET_KEY, POSTGRES_PASSWORD
+#   docker compose up --build
+# Web: http://localhost:3001  API: http://localhost:8001/api (docs at /docs)
+name: stem-lab
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-stemlab}
+      POSTGRES_USER: ${POSTGRES_USER:-stemlab}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./stem-lab-be/scripts:/scripts:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build: ./stem-lab-be
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-stemlab}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-stemlab}
+      SECRET_KEY: ${SECRET_KEY:?}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
+      BACKEND_CORS_ORIGINS: ${BACKEND_CORS_ORIGINS:-http://localhost:3001,http://127.0.0.1:3001}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      COOKIE_SAMESITE: ${COOKIE_SAMESITE:-lax}
+      REASON_DAILY_LIMIT: ${REASON_DAILY_LIMIT:-50}
+      APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Ho_Chi_Minh}
+    ports:
+      - "8001:8001"
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./stem-lab-fe
+      args:
+        # Baked into the browser bundle at build time; it must be reachable from the browser.
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8001/api}
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "3001:3001"
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
