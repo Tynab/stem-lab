@@ -31,7 +31,7 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U stemlab" --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -64,7 +64,7 @@ jobs:
       run:
         working-directory: stem-lab-fe
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -80,6 +80,6 @@ jobs:
     name: Docker images
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - run: docker build -t stem-lab-be ./stem-lab-be
       - run: docker build -t stem-lab-fe ./stem-lab-fe
