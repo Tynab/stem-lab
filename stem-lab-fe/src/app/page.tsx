@@ -104,10 +104,6 @@ export default function Home() {
   const [authPassword, setAuthPassword] = useState("");
   const [authGrade, setAuthGrade] = useState(10);
 
-  useEffect(() => {
-    void bootstrap();
-  }, []);
-
   const filteredProblems = useMemo(
     () => problems.filter((problem) => problem.subject === subject),
     [problems, subject],
@@ -118,30 +114,38 @@ export default function Home() {
     [filteredProblems, problems, selectedId],
   );
 
-  async function bootstrap() {
-    setLoading(true);
-    setError(null);
-    try {
-      const nextHealth = await getHealth();
-      setHealth(nextHealth);
-      let session;
+  useEffect(() => {
+    let cancelled = false;
+    async function bootstrap() {
       try {
-        session = await refreshSession();
-      } catch {
-        return;
+        const nextHealth = await getHealth();
+        if (cancelled) return;
+        setHealth(nextHealth);
+        let session;
+        try {
+          session = await refreshSession();
+        } catch {
+          return;
+        }
+        if (cancelled) return;
+        setUser(session.user);
+        const [nextProblems, nextDashboard] = await Promise.all([getProblems(), getDashboard()]);
+        if (cancelled) return;
+        setProblems(nextProblems);
+        setDashboard(nextDashboard);
+        const firstMath = nextProblems.find((problem) => problem.subject === "math");
+        if (firstMath) setSelectedId(firstMath.id);
+      } catch (exception) {
+        if (!cancelled) setError(toError(exception));
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-      setUser(session.user);
-      const [nextProblems, nextDashboard] = await Promise.all([getProblems(), getDashboard()]);
-      setProblems(nextProblems);
-      setDashboard(nextDashboard);
-      const firstMath = nextProblems.find((problem) => problem.subject === "math");
-      if (firstMath) setSelectedId(firstMath.id);
-    } catch (exception) {
-      setError(toError(exception));
-    } finally {
-      setLoading(false);
     }
-  }
+    void bootstrap();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function handleAuth(event: FormEvent) {
     event.preventDefault();
