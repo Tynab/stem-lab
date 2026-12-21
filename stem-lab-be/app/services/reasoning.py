@@ -24,8 +24,6 @@ logger = logging.getLogger(__name__)
 
 # Upper bound on concurrent OpenAI requests for one self-consistency run.
 MAX_PARALLEL_SAMPLES = 5
-# Free-form work longer than this is not treated as a final answer when checking.
-MAX_IMPLICIT_ANSWER_LENGTH = 40
 
 
 @dataclass(slots=True)
@@ -268,9 +266,10 @@ def _select_candidate(
 
     verified = [item for item in candidates if item.verification.passed is True]
     pool = verified or candidates
-    votes = Counter(normalize_for_vote(item.final_answer) for item in pool)
+    method = record.verification_method if record else None
+    votes = Counter(normalize_for_vote(item.final_answer, method) for item in pool)
     winner, count = votes.most_common(1)[0]
-    selected = next(item for item in pool if normalize_for_vote(item.final_answer) == winner)
+    selected = next(item for item in pool if normalize_for_vote(item.final_answer, method) == winner)
     consensus = count / len(candidates)
 
     if record and not verified:
@@ -288,15 +287,10 @@ def _capture(func: Any, index: int) -> Candidate | Exception:
 
 
 def _checkable_student_answer(request: ReasoningRequest) -> str | None:
+    # Only the explicit final-answer field is graded. Text in the work box ("Em chưa
+    # biết làm", "a = F/m = 12/6") is context for the tutor, not an answer to score.
     final = (request.student_final_answer or "").strip()
-    if final:
-        return final
-    work = (request.student_answer or "").strip()
-    # A short entry in the work box is most likely just the answer; longer work is not
-    # checked automatically because the first number in it is usually not the result.
-    if work and len(work) <= MAX_IMPLICIT_ANSWER_LENGTH:
-        return work
-    return None
+    return final or None
 
 
 def _student_feedback(

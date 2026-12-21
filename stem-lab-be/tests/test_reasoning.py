@@ -58,7 +58,7 @@ class ReasoningPipelineTests(unittest.TestCase):
                 problem_id="math-cube-001",
                 mode="self_consistency",
                 samples=3,
-                student_answer="9",
+                student_final_answer="9",
             ),
             settings=self.settings,
             engine=engine,  # type: ignore[arg-type]
