@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -13,7 +14,15 @@ from app.db.session import get_db
 from app.models import LearningAttempt, Problem, ReasoningResult, User
 from app.schemas.learning import AttemptRead, DashboardRead
 from app.schemas.reasoning import HealthRead, ProblemRead, ReasoningRequest, ReasoningResponse, Subject
-from app.services.learning import count_attempts_today, get_dashboard, list_attempts, update_progress
+from app.services.learning import (
+    expire_stale_attempts,
+    get_dashboard,
+    has_running_attempt,
+    list_attempts,
+    lock_user,
+    model_calls_today,
+    update_progress,
+)
 from app.services.openai_engine import (
     OpenAIConfigurationError,
     OpenAIEngine,
@@ -21,10 +30,17 @@ from app.services.openai_engine import (
     get_openai_engine,
 )
 from app.services.problem_bank import ProblemRecord
-from app.services.reasoning import solve_problem
+from app.services.reasoning import OffTopicError, sample_count, solve_problem
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+# Analyses running in this process; each one may hold several OpenAI requests open.
+_analysis_slots = threading.BoundedSemaphore(get_settings().max_concurrent_analyses)
+
+
+def _mark_failed(db: Session, attempt: LearningAttempt) -> None:
+    attempt.status = "failed"
+    db.commit()
 
 
 def get_engine(settings: Settings = Depends(get_settings)) -> OpenAIEngine:
@@ -41,10 +57,7 @@ def health(settings: Settings = Depends(get_settings), db: Session = Depends(get
     return HealthRead(
         status="ok",
         app_name=settings.app_name,
-        environment=settings.environment,
         ai_provider="openai",
-        execution_mode="responses",
-        model_id=settings.openai_model,
         model_ready=settings.openai_configured,
     )
 
@@ -72,15 +85,36 @@ def reason(
     problem = db.get(Problem, payload.problem_id) if payload.problem_id else None
     if payload.problem_id and (problem is None or not problem.is_active):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy bài tập.")
-    if (
-        settings.reason_daily_limit
-        and count_attempts_today(db, user.id, settings.timezone) >= settings.reason_daily_limit
-    ):
+    record = ProblemRecord.from_model(problem) if problem else None
+    calls = sample_count(payload, settings)
+
+    # Check the limits and store the attempt in one short transaction, holding the
+    # user's row lock so parallel requests cannot all pass the same check.
+    lock_user(db, user.id)
+    expire_stale_attempts(db, user.id)
+    if has_running_attempt(db, user.id):
+        db.rollback()
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Em đã dùng hết {settings.reason_daily_limit} lượt phân tích hôm nay. Hãy quay lại vào ngày mai nhé.",
+            detail="Em đang có một lượt phân tích chưa xong. Hãy đợi kết quả rồi gửi tiếp nhé.",
         )
-    record = ProblemRecord.from_model(problem) if problem else None
+    tz = settings.timezone
+    if settings.reason_daily_limit and model_calls_today(db, tz, user.id) + calls > settings.reason_daily_limit:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=(
+                f"Em đã dùng gần hết {settings.reason_daily_limit} lượt hôm nay; lượt này cần {calls}. "
+                "Hãy chọn chế độ ít mẫu hơn hoặc quay lại vào ngày mai nhé."
+            ),
+        )
+    if settings.global_daily_call_limit and model_calls_today(db, tz) + calls > settings.global_daily_call_limit:
+        db.rollback()
+        logger.warning("Global daily model-call limit reached")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Hệ thống đã dùng hết lượt phân tích hôm nay. Vui lòng quay lại vào ngày mai.",
+        )
     attempt = LearningAttempt(
         user_id=user.id,
         problem_id=problem.id if problem else None,
@@ -91,31 +125,44 @@ def reason(
         mode=payload.mode,
         student_answer=payload.student_answer,
         student_final_answer=payload.student_final_answer,
+        model_calls=calls,
     )
     db.add(attempt)
+    # Commit and do not touch the session again until the model answers: the
+    # connection goes back to the pool instead of sitting "idle in transaction".
     db.commit()
-    db.refresh(attempt)
+
+    if not _analysis_slots.acquire(blocking=False):
+        _mark_failed(db, attempt)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Hệ thống đang bận. Vui lòng thử lại sau ít phút.",
+        )
     try:
         result = solve_problem(request=payload, settings=settings, engine=engine, record=record)
+    except OffTopicError as exc:
+        _mark_failed(db, attempt)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     except OpenAIConfigurationError as exc:
-        attempt.status = "failed"
-        db.commit()
+        _mark_failed(db, attempt)
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except OpenAIGenerationError as exc:
-        attempt.status = "failed"
-        db.commit()
+        _mark_failed(db, attempt)
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("Reasoning failed for attempt %s", attempt.id)
-        attempt.status = "failed"
-        db.commit()
+        _mark_failed(db, attempt)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Không tạo được lời giải. Vui lòng thử lại.",
         ) from exc
 
+    finally:
+        _analysis_slots.release()
+
     result.attempt_id = attempt.id
     try:
+        lock_user(db, user.id)
         attempt.final_answer = result.final_answer
         attempt.verified = result.verification.passed
         attempt.student_verified = result.student_verified

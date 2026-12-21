@@ -1409,10 +1409,16 @@ textarea {
   .sideRail {
     box-shadow: 20px 0 50px rgba(8, 25, 25, 0.3);
     transform: translateX(-105%);
-    transition: transform 200ms ease;
+    /* Hidden off-canvas: out of the tab order and the accessibility tree once it has slid away. */
+    transition:
+      transform 200ms ease,
+      visibility 0s linear 200ms;
+    visibility: hidden;
   }
 
   .sideRailOpen {
+    transition: transform 200ms ease;
+    visibility: visible;
     transform: translateX(0);
   }
 
@@ -1778,4 +1784,15 @@ textarea {
 
 .skillList .progressTrack span {
   background: var(--lime-deep);
+}
+
+.revealButton {
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  color: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  margin-top: 6px;
+  padding: 5px 12px;
 }

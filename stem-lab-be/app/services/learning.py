@@ -3,12 +3,15 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.models import LearningAttempt, LearningStreak, MasteryRecord, Problem
+from app.models import LearningAttempt, LearningStreak, MasteryRecord, Problem, User
 from app.schemas.learning import AttemptRead, DashboardRead, MasteryRead
+
+# An attempt still "processing" after this long lost its worker (restart, crash).
+STALE_PROCESSING_AFTER = timedelta(minutes=10)
 
 
 def local_today(tz: ZoneInfo) -> date:
@@ -19,15 +22,48 @@ def start_of_local_day_utc(tz: ZoneInfo) -> datetime:
     return datetime.combine(local_today(tz), time.min, tzinfo=tz).astimezone(UTC)
 
 
-def count_attempts_today(db: Session, user_id: str, tz: ZoneInfo) -> int:
+def lock_user(db: Session, user_id: str) -> None:
+    """Serialise one user's analyses: quota checks and progress updates run one at a time.
+
+    PostgreSQL takes a row lock until commit; SQLite already serialises writers.
+    """
+    db.execute(select(User.id).where(User.id == user_id).with_for_update())
+
+
+def expire_stale_attempts(db: Session, user_id: str) -> None:
+    cutoff = datetime.now(UTC) - STALE_PROCESSING_AFTER
+    db.execute(
+        update(LearningAttempt)
+        .where(
+            LearningAttempt.user_id == user_id,
+            LearningAttempt.status == "processing",
+            LearningAttempt.created_at < cutoff,
+        )
+        .values(status="failed"),
+        execution_options={"synchronize_session": False},
+    )
+
+
+def has_running_attempt(db: Session, user_id: str) -> bool:
     return (
         db.scalar(
             select(func.count())
             .select_from(LearningAttempt)
-            .where(LearningAttempt.user_id == user_id, LearningAttempt.created_at >= start_of_local_day_utc(tz))
+            .where(LearningAttempt.user_id == user_id, LearningAttempt.status == "processing")
         )
         or 0
+    ) > 0
+
+
+def model_calls_today(db: Session, tz: ZoneInfo, user_id: str | None = None) -> int:
+    """Model calls charged today (local day): completed and running attempts, not failed ones."""
+    statement = select(func.coalesce(func.sum(LearningAttempt.model_calls), 0)).where(
+        LearningAttempt.created_at >= start_of_local_day_utc(tz),
+        LearningAttempt.status != "failed",
     )
+    if user_id is not None:
+        statement = statement.where(LearningAttempt.user_id == user_id)
+    return int(db.scalar(statement) or 0)
 
 
 def update_progress(db: Session, attempt: LearningAttempt, problem: Problem | None, tz: ZoneInfo) -> None:
@@ -42,8 +78,22 @@ def update_progress(db: Session, attempt: LearningAttempt, problem: Problem | No
         streak.last_activity_date = today
 
     # Mastery reflects the student's own answer, so it only moves when that answer
-    # could be checked against a curated problem's answer key.
+    # could be checked against a curated problem's answer key, and only on the first
+    # graded attempt per problem: resubmitting the answer shown after an analysis
+    # must not raise the score.
     if problem is None or attempt.student_verified is None:
+        return
+    earlier_graded = db.scalar(
+        select(func.count())
+        .select_from(LearningAttempt)
+        .where(
+            LearningAttempt.user_id == attempt.user_id,
+            LearningAttempt.problem_id == problem.id,
+            LearningAttempt.student_verified.is_not(None),
+            LearningAttempt.id != attempt.id,
+        )
+    )
+    if earlier_graded:
         return
     for skill in problem.skills:
         mastery = db.scalar(
@@ -135,7 +185,7 @@ def get_dashboard(db: Session, user_id: str, settings: Settings) -> DashboardRea
         verified_attempts=verified,
         checked_attempts=checked,
         correct_attempts=correct,
-        used_today=count_attempts_today(db, user_id, settings.timezone),
+        used_today=model_calls_today(db, settings.timezone, user_id),
         daily_limit=settings.reason_daily_limit,
         mastery_score=score,
         current_streak=_live_streak(streak, local_today(settings.timezone)),

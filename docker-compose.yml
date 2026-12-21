@@ -28,6 +28,7 @@ services:
         condition: service_healthy
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-production}
+      # URL-encode POSTGRES_PASSWORD here if it contains @ : / # % characters.
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-stemlab}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-stemlab}
       SECRET_KEY: ${SECRET_KEY:?}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -35,7 +36,8 @@ services:
       BACKEND_CORS_ORIGINS: ${BACKEND_CORS_ORIGINS:-http://localhost:3001,http://127.0.0.1:3001}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       COOKIE_SAMESITE: ${COOKIE_SAMESITE:-lax}
-      REASON_DAILY_LIMIT: ${REASON_DAILY_LIMIT:-50}
+      REASON_DAILY_LIMIT: ${REASON_DAILY_LIMIT:-100}
+      GLOBAL_DAILY_CALL_LIMIT: ${GLOBAL_DAILY_CALL_LIMIT:-0}
       APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Ho_Chi_Minh}
     ports:
       - "8001:8001"

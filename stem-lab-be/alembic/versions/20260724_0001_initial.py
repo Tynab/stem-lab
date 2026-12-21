@@ -7,16 +7,105 @@ that later migrations can change models without altering what this revision does
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 import sqlalchemy as sa
 from alembic import op
-
-from app.services.problem_bank import PROBLEMS
 
 revision = "20260724_0001"
 down_revision = None
 branch_labels = None
 depends_on = None
+
+# Frozen copy of the problem bank as it was at this revision. Later edits to
+# app/services/problem_bank.py reach databases through `python -m app.scripts.sync_problems`.
+SEED_PROBLEMS: list[dict[str, Any]] = [
+    {
+        "id": "math-cube-001",
+        "subject": "math",
+        "topic": "Số học",
+        "grade": 8,
+        "difficulty": "intermediate",
+        "title": "Lập phương và ba số liên tiếp",
+        "prompt": "Số lập phương dương nhỏ nhất có thể viết thành tổng của ba số nguyên dương liên tiếp là số nào?",
+        "skills": ["biểu diễn đại số", "tính chia hết", "số lập phương"],
+        "estimated_minutes": 8,
+        "expected_answer": "27",
+        "verification_method": "numeric",
+        "explanation_anchor": "27 = 8 + 9 + 10 và 27 = 3³.",
+    },
+    {
+        "id": "math-sequence-002",
+        "subject": "math",
+        "topic": "Cấp số cộng",
+        "grade": 11,
+        "difficulty": "foundation",
+        "title": "Tổng cấp số cộng",
+        "prompt": "Một cấp số cộng có số hạng đầu bằng 3, công sai bằng 4. Tổng 10 số hạng đầu bằng bao nhiêu?",
+        "skills": ["cấp số cộng", "công thức tổng", "thay số"],
+        "estimated_minutes": 6,
+        "expected_answer": "210",
+        "verification_method": "numeric",
+        "explanation_anchor": "S₁₀ = 10/2 × [2×3 + 9×4] = 210.",
+    },
+    {
+        "id": "physics-force-001",
+        "subject": "physics",
+        "topic": "Định luật Newton",
+        "grade": 10,
+        "difficulty": "foundation",
+        "title": "Gia tốc của vật",
+        "prompt": "Một lực không đổi 12 N tác dụng lên vật có khối lượng 6 kg trên mặt phẳng không ma sát. Gia tốc "
+        "của vật bằng bao nhiêu?",
+        "skills": ["định luật II Newton", "đơn vị SI", "biến đổi công thức"],
+        "estimated_minutes": 5,
+        "expected_answer": "2",
+        "verification_method": "numeric",
+        "explanation_anchor": "a = F/m = 12/6 = 2 m/s².",
+    },
+    {
+        "id": "physics-energy-002",
+        "subject": "physics",
+        "topic": "Cơ năng",
+        "grade": 10,
+        "difficulty": "intermediate",
+        "title": "Động năng",
+        "prompt": "Một vật có khối lượng 2 kg chuyển động với vận tốc 10 m/s. Động năng của vật bằng bao nhiêu joule?",
+        "skills": ["động năng", "lũy thừa", "đơn vị joule"],
+        "estimated_minutes": 6,
+        "expected_answer": "100",
+        "verification_method": "numeric",
+        "explanation_anchor": "Wđ = 1/2 × 2 × 10² = 100 J.",
+    },
+    {
+        "id": "chemistry-mole-001",
+        "subject": "chemistry",
+        "topic": "Mol",
+        "grade": 10,
+        "difficulty": "foundation",
+        "title": "Số mol của nước",
+        "prompt": "Có 9 gam nước H₂O. Biết khối lượng mol của H₂O là 18 g/mol. Mẫu nước này có bao nhiêu mol?",
+        "skills": ["khái niệm mol", "khối lượng mol", "chia đại lượng"],
+        "estimated_minutes": 5,
+        "expected_answer": "0.5",
+        "verification_method": "numeric",
+        "explanation_anchor": "n = m/M = 9/18 = 0,5 mol.",
+    },
+    {
+        "id": "chemistry-balance-002",
+        "subject": "chemistry",
+        "topic": "Phương trình hóa học",
+        "grade": 8,
+        "difficulty": "intermediate",
+        "title": "Cân bằng phản ứng tạo nước",
+        "prompt": "Cân bằng phương trình hóa học: H₂ + O₂ → H₂O.",
+        "skills": ["bảo toàn nguyên tố", "hệ số phản ứng", "phương trình hóa học"],
+        "estimated_minutes": 7,
+        "expected_answer": "2H2+O2->2H2O",
+        "verification_method": "chemical_equation",
+        "explanation_anchor": "Đặt hệ số 2 trước H₂ và H₂O: 2H₂ + O₂ → 2H₂O.",
+    },
+]
 
 
 def upgrade() -> None:
@@ -154,25 +243,7 @@ def upgrade() -> None:
     seeded_at = datetime.now(UTC)
     op.bulk_insert(
         problems,
-        [
-            {
-                "id": item.id,
-                "subject": item.subject,
-                "topic": item.topic,
-                "grade": item.grade,
-                "difficulty": item.difficulty,
-                "title": item.title,
-                "prompt": item.prompt,
-                "skills": list(item.skills),
-                "estimated_minutes": item.estimated_minutes,
-                "expected_answer": item.expected_answer,
-                "verification_method": item.verification_method,
-                "explanation_anchor": item.explanation_anchor,
-                "is_active": True,
-                "created_at": seeded_at,
-            }
-            for item in PROBLEMS
-        ],
+        [{**item, "is_active": True, "created_at": seeded_at} for item in SEED_PROBLEMS],
     )
 
 

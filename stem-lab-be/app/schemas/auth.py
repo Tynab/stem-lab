@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 Role = Literal["student", "teacher", "admin"]
 
@@ -14,6 +14,12 @@ class RegisterRequest(BaseModel):
     password: str = Field(min_length=8, max_length=128)
     role: Literal["student", "teacher"] = "student"
     grade: int | None = Field(default=None, ge=6, le=12)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _strip_name(cls, value: object) -> object:
+        # Strip before the length check, so "   " is rejected instead of saved as "".
+        return value.strip() if isinstance(value, str) else value
 
 
 class LoginRequest(BaseModel):
