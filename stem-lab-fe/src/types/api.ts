@@ -5,10 +5,7 @@ export type ReasoningMode = "direct" | "guided" | "self_consistency";
 export interface HealthRead {
   status: string;
   app_name: string;
-  environment: string;
   ai_provider: "openai";
-  execution_mode: string;
-  model_id: string;
   model_ready: boolean;
 }
 
@@ -99,6 +96,7 @@ export interface DashboardRead {
   verified_attempts: number;
   checked_attempts: number;
   correct_attempts: number;
+  /** Model calls used today; a self-consistency analysis uses one per sample. */
   used_today: number;
   /** 0 means no daily limit. */
   daily_limit: number;

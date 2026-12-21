@@ -94,7 +94,7 @@ const modes: Array<{
   {
     id: "self_consistency",
     title: "Kiểm chứng sâu",
-    description: "Nhiều lời giải độc lập",
+    description: "Nhiều lời giải, tốn 1 lượt mỗi mẫu",
     icon: BrainCircuit,
   },
 ];
@@ -139,7 +139,8 @@ export default function Home() {
     let cancelled = false;
     async function bootstrap() {
       try {
-        const nextHealth = await getHealth();
+        // A failed health check only means the status chip is unknown; still try to restore the session.
+        const nextHealth = await getHealth().catch(() => null);
         if (cancelled) return;
         setHealth(nextHealth);
         let session;
@@ -180,6 +181,15 @@ export default function Home() {
     return () => setSessionExpiredHandler(null);
   }, []);
 
+  useEffect(() => {
+    if (!mobileNav) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileNav(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileNav]);
+
   const loadHistory = useCallback(async () => {
     try {
       setAttempts(await getAttempts());
@@ -212,6 +222,7 @@ export default function Home() {
           });
       setUser(session.user);
       setAuthPassword("");
+      if (!health) void getHealth().then(setHealth).catch(() => undefined);
       setView("lab");
       const [nextProblems, nextDashboard] = await Promise.all([getProblems(), getDashboard()]);
       setProblems(nextProblems);
@@ -305,7 +316,10 @@ export default function Home() {
   const SubjectIcon = subjectMeta[subject].icon;
   const modelReady = health?.model_ready ?? false;
   const masteryScore = Math.round(dashboard?.mastery_score ?? 0);
-  const limitReached = Boolean(dashboard && dashboard.daily_limit > 0 && dashboard.used_today >= dashboard.daily_limit);
+  const callsNeeded = mode === "self_consistency" ? samples : 1;
+  const limitReached = Boolean(
+    dashboard && dashboard.daily_limit > 0 && dashboard.used_today + callsNeeded > dashboard.daily_limit,
+  );
   const initials = user?.name.split(/\s+/).slice(-2).map((part) => part[0]).join("").toUpperCase() || "ST";
 
   if (loading) {
@@ -320,7 +334,7 @@ export default function Home() {
           <span className="eyebrow">AI STEM COACH</span>
           <h1>{authMode === "login" ? "Tiếp tục hành trình học" : "Tạo hồ sơ học tập"}</h1>
           <p>Kết quả, chuỗi ngày học và mức thành thạo của em sẽ được lưu an toàn.</p>
-          {error ? <div className="errorBanner"><CircleAlert size={18} /><span>{error}</span></div> : null}
+          {error ? <div className="errorBanner" role="alert"><CircleAlert size={18} /><span>{error}</span></div> : null}
           <form className="authForm" onSubmit={handleAuth}>
             {authMode === "register" ? (
               <>
@@ -349,7 +363,7 @@ export default function Home() {
 
   return (
     <div className="appShell">
-      <aside className={`sideRail ${mobileNav ? "sideRailOpen" : ""}`}>
+      <aside className={`sideRail ${mobileNav ? "sideRailOpen" : ""}`} aria-label="Thanh bên">
         <div className="brandBlock">
           <div className="brandMark">
             <Atom size={25} />
@@ -423,7 +437,7 @@ export default function Home() {
           </div>
           <p>
             {dashboard?.correct_attempts ?? 0}/{dashboard?.checked_attempts ?? 0} lần tự giải đúng
-            {dashboard && dashboard.daily_limit > 0 ? ` · ${dashboard.used_today}/${dashboard.daily_limit} lượt hôm nay` : ""}
+            {dashboard && dashboard.daily_limit > 0 ? ` · đã dùng ${dashboard.used_today}/${dashboard.daily_limit} lượt hôm nay` : ""}
           </p>
         </div>
 
@@ -640,7 +654,9 @@ export default function Home() {
 
                 {limitReached ? (
                   <p className="limitNote" role="status">
-                    Em đã dùng hết {dashboard?.daily_limit} lượt phân tích hôm nay. Hãy quay lại vào ngày mai nhé.
+                    Lượt này cần {callsNeeded} lượt nhưng hôm nay em chỉ còn{" "}
+                    {Math.max(0, (dashboard?.daily_limit ?? 0) - (dashboard?.used_today ?? 0))}. Hãy chọn chế độ ít mẫu hơn
+                    hoặc quay lại vào ngày mai nhé.
                   </p>
                 ) : null}
                 <button className="reasonButton" type="submit" disabled={busy || loading || !health || limitReached}>
@@ -680,6 +696,7 @@ export default function Home() {
                 </div>
               ) : (
                 <ResultPanel
+                  key={result.attempt_id ?? "result"}
                   result={result}
                   onFollowUp={(question) => {
                     setCustomMode(true);
@@ -709,6 +726,8 @@ function ResultPanel({
 }) {
   const confidence = Math.round(result.confidence * 100);
   const verified = result.verification.passed === true;
+  // Without the student's own answer, keep the result hidden so the hints are worth trying first.
+  const [revealed, setRevealed] = useState(result.student_verified !== null);
 
   return (
     <div className="resultStack">
@@ -718,8 +737,19 @@ function ResultPanel({
         </div>
         <div>
           <span>{verified ? "ĐÃ KIỂM CHỨNG" : "CẦN ĐỐI CHIẾU"}</span>
-          <strong>{result.final_answer}</strong>
-          <p>{result.verification.message}</p>
+          {revealed ? (
+            <>
+              <strong>{result.final_answer}</strong>
+              <p>{result.verification.message}</p>
+            </>
+          ) : (
+            <>
+              <p>Đáp án đang được ẩn. Hãy thử các gợi ý bên dưới trước.</p>
+              <button className="revealButton" type="button" onClick={() => setRevealed(true)}>
+                Hiện đáp án
+              </button>
+            </>
+          )}
         </div>
         <div className="confidenceRing" style={{ "--confidence": `${confidence * 3.6}deg` } as React.CSSProperties}>
           <span>{confidence}%</span>

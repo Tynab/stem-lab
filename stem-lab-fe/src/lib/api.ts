@@ -80,10 +80,14 @@ async function request<T>(path: string, init?: RequestInit, authenticated = fals
   if (response.status === 401 && authenticated) {
     try {
       await refreshSession();
-    } catch {
-      setAccessToken(null);
-      onSessionExpired?.();
-      throw new ApiError("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.", 401);
+    } catch (exception) {
+      // Only a rejected refresh ends the session; a network failure keeps the user signed in.
+      if (exception instanceof ApiError && exception.status === 401) {
+        setAccessToken(null);
+        onSessionExpired?.();
+        throw new ApiError("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.", 401);
+      }
+      throw exception;
     }
     response = await send(path, init, authenticated);
   }
@@ -132,6 +136,14 @@ export async function register(payload: RegisterPayload): Promise<AuthRead> {
 export function refreshSession(): Promise<AuthRead> {
   if (!refreshInFlight) {
     refreshInFlight = request<AuthRead>("/auth/refresh", { method: "POST" })
+      .catch(async (exception: unknown) => {
+        // 409: another tab rotated the cookie a moment ago; the browser now holds the new one.
+        if (exception instanceof ApiError && exception.status === 409) {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          return request<AuthRead>("/auth/refresh", { method: "POST" });
+        }
+        throw exception;
+      })
       .then((result) => {
         setAccessToken(result.access_token);
         return result;
