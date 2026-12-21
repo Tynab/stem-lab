@@ -140,12 +140,18 @@ class ReasonFlowTests(FlowTestCase):
         self.assertEqual(self.reason(problem_id="physics-force-001").status_code, 200)
         long_work = "Gọi gia tốc là a. Theo định luật 2: F = m a nên a = 12 / 6 = 2"
         response = self.reason(problem_id="physics-force-001", student_answer=long_work)
-        # Long free-form work is not auto-checked (its first number is not the result).
+        # Only the final-answer field is graded; the work box is context for the tutor.
         self.assertIsNone(response.json()["student_verified"])
         self.assertIn("đáp án cuối", response.json()["student_feedback"])
         dashboard = self.client.get("/api/me/dashboard", headers=self.headers).json()
         self.assertEqual(dashboard["total_attempts"], 2)
         self.assertEqual(dashboard["mastery"], [])
+
+    def test_short_work_text_is_not_graded(self) -> None:
+        response = self.reason(problem_id="physics-force-001", student_answer="Em chưa biết làm")
+        self.assertIsNone(response.json()["student_verified"])
+        dashboard = self.client.get("/api/me/dashboard", headers=self.headers).json()
+        self.assertEqual(dashboard["checked_attempts"], 0)
 
     def test_custom_problem_is_not_scored(self) -> None:
         response = self.reason(problem="Tính 1 + 1", student_final_answer="2")
